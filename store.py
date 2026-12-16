@@ -168,16 +168,30 @@ class Store:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def records(self, days: int = 1, limit: int = 100) -> list[dict[str, Any]]:
+    def records(self, days: int = 1, limit: int = 100, umo_like: str | None = None) -> list[dict[str, Any]]:
         start, end = self._range(days)
-        rows = self._con.execute(
-            """SELECT ts, umo, group_id, user_id, provider_id, model,
-                      in_cached, in_other, out, history_msgs
-               FROM requests WHERE ts BETWEEN ? AND ?
-               ORDER BY id DESC LIMIT ?""",
-            (start, end, limit),
-        ).fetchall()
+        sql = """SELECT ts, umo, group_id, user_id, provider_id, model,
+                        in_cached, in_other, out, history_msgs
+                 FROM requests WHERE ts BETWEEN ? AND ?"""
+        args: list[Any] = [start, end]
+        if umo_like:
+            sql += " AND (umo = ? OR umo LIKE ?)"
+            args += [umo_like, f"%{umo_like}%"]
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        rows = self._con.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
+
+    def stats(self) -> dict[str, Any]:
+        import os
+        n_req = self._con.execute("SELECT COUNT(*) c FROM requests").fetchone()["c"]
+        n_ev = self._con.execute("SELECT COUNT(*) c FROM events").fetchone()["c"]
+        size = 0
+        try:
+            size = os.path.getsize(self.db_path)
+        except OSError:
+            pass
+        return {"requests": n_req, "events": n_ev, "db_bytes": size}
 
     def attribution_avg(self, days: int = 7) -> dict[str, float] | None:
         start, end = self._range(days)

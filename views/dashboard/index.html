@@ -14,13 +14,21 @@
 }
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:16px}
-h1{font-size:18px;margin-bottom:4px}
-.sub{color:var(--muted);font-size:12px;margin-bottom:14px}
-.bar{display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap}
+h1{font-size:18px;margin-bottom:2px}
+.sub{color:var(--muted);font-size:12px;margin-bottom:12px}
+.nav{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:10px}
+.nav .tab{background:transparent;border:none;color:var(--muted);padding:6px 14px;border-radius:8px;font-size:14px;cursor:pointer}
+.nav .tab.on{background:var(--accent);color:#fff}
+.toolbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 12px;cursor:pointer;font-size:13px}
-button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 button:hover{opacity:.85}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.danger{background:#7f1d1d;color:#fff;border-color:#7f1d1d}
+button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+select,input{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:13px}
 .err{background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:8px;margin-bottom:12px;display:none;white-space:pre-wrap}
+.toast{position:fixed;right:16px;bottom:16px;background:var(--card);border:1px solid var(--line);color:var(--fg);
+  padding:10px 14px;border-radius:10px;display:none;box-shadow:0 4px 16px rgba(0,0,0,.25);z-index:9;max-width:60vw}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
 .card .k{color:var(--muted);font-size:12px}
@@ -33,6 +41,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
 th{color:var(--muted);font-weight:500}
 td.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
 .ev{padding:4px 0;border-bottom:1px dashed var(--line);font-size:13px}
 .ev .t{color:var(--muted);margin-right:6px}
 .tag{display:inline-block;border-radius:4px;padding:0 6px;font-size:11px;margin-right:6px}
@@ -41,59 +50,139 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
 .chart{width:100%;height:auto}
 .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
 .dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:14px}
+.form .field label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+.form .field input{width:100%}
+.hint{color:var(--muted);font-size:12px;margin-top:4px}
+.info{color:var(--muted);font-size:12px;line-height:1.8}
+[hidden]{display:none !important}
 </style>
 </head>
 <body>
 <h1>📊 Token 监控面板</h1>
 <div class="sub">token 为唯一计量 · 估算口径：CJK ≈ 0.6/字、ASCII ≈ 0.25/字（与 cost_control 一致）</div>
-<div class="bar">
-  <span style="color:var(--muted)">趋势范围</span>
-  <button data-days="7" class="on">7 天</button>
-  <button data-days="14">14 天</button>
-  <button data-days="30">30 天</button>
+<div class="err" id="err"></div>
+<div class="toast" id="toast"></div>
+
+<div class="nav">
+  <button class="tab on" data-tab="overview">总览</button>
+  <button class="tab" data-tab="records">明细</button>
+  <button class="tab" data-tab="events">事件</button>
+  <button class="tab" data-tab="settings">设置</button>
+  <span style="flex:1"></span>
   <button id="refresh">↻ 刷新</button>
-  <span id="updated" style="color:var(--muted);font-size:12px"></span>
+  <span id="updated" style="color:var(--muted);font-size:12px;align-self:center"></span>
 </div>
-<div id="err" class="err"></div>
 
-<div class="cards" id="cards"></div>
-
-<div class="panel">
-  <h2>每日趋势（输入 = 缓存命中 + 直连；折线为缓存命中率）</h2>
-  <div id="trendwrap"><svg id="trend" class="chart" viewBox="0 0 720 230" preserveAspectRatio="xMidYMid meet"></svg></div>
-  <div class="legend">
-    <span><span class="dot" style="background:var(--accent)"></span>缓存命中输入</span>
-    <span><span class="dot" style="background:var(--accent2)"></span>直连输入</span>
-    <span><span class="dot" style="background:var(--green)"></span>缓存命中率</span>
+<!-- ============ 总览 ============ -->
+<div id="tab-overview">
+  <div class="toolbar">
+    <span style="color:var(--muted)">趋势范围</span>
+    <button data-days="7" class="on">7 天</button>
+    <button data-days="14">14 天</button>
+    <button data-days="30">30 天</button>
+  </div>
+  <div class="cards" id="cards"></div>
+  <div class="panel">
+    <h2>每日趋势（输入 = 缓存命中 + 直连；折线为缓存命中率）</h2>
+    <svg id="trend" class="chart" viewBox="0 0 720 230" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--accent)"></span>缓存命中输入</span>
+      <span><span class="dot" style="background:var(--accent2)"></span>直连输入</span>
+      <span><span class="dot" style="background:var(--green)"></span>缓存命中率</span>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>注入归因均值（近 7 天，每请求平均）</h2>
+    <div id="attr" style="color:var(--muted)">—</div>
+  </div>
+  <div class="panel">
+    <h2>会话排行（按输入 token，近 7 天 · 点击行查看明细）</h2>
+    <div style="overflow-x:auto"><table id="top"><thead>
+      <tr><th>#</th><th>会话</th><th style="text-align:right">输入</th><th style="text-align:right">输出</th><th style="text-align:right">请求</th></tr>
+    </thead><tbody></tbody></table></div>
   </div>
 </div>
 
-<div class="panel">
-  <h2>注入归因均值（近 7 天，每请求平均）</h2>
-  <div id="attr" style="color:var(--muted)">—</div>
+<!-- ============ 明细 ============ -->
+<div id="tab-records" hidden>
+  <div class="toolbar">
+    <span style="color:var(--muted)">范围</span>
+    <select id="rec-days">
+      <option value="1" selected>今日</option><option value="3">3 天</option>
+      <option value="7">7 天</option><option value="30">30 天</option>
+    </select>
+    <span style="color:var(--muted)">条数</span>
+    <select id="rec-limit">
+      <option value="20">20</option><option value="50" selected>50</option><option value="200">200</option>
+    </select>
+    <input id="rec-umo" placeholder="按群号/会话过滤（可留空）" style="min-width:200px">
+    <button id="rec-apply" class="primary">应用</button>
+  </div>
+  <div class="panel">
+    <div style="overflow-x:auto"><table id="rec"><thead>
+      <tr><th>时间</th><th>会话</th><th>模型</th><th style="text-align:right">缓存</th><th style="text-align:right">直连</th><th style="text-align:right">输出</th><th style="text-align:right">历史条数</th></tr>
+    </thead><tbody></tbody></table></div>
+  </div>
 </div>
 
-<div class="panel">
-  <h2>会话排行（按输入 token，近 7 天）</h2>
-  <div style="overflow-x:auto"><table id="top"><thead>
-    <tr><th>#</th><th>会话</th><th style="text-align:right">输入</th><th style="text-align:right">输出</th><th style="text-align:right">请求</th></tr>
-  </thead><tbody></tbody></table></div>
+<!-- ============ 事件 ============ -->
+<div id="tab-events" hidden>
+  <div class="toolbar">
+    <span style="color:var(--muted)">范围</span>
+    <select id="ev-days">
+      <option value="1">今日</option><option value="7" selected>7 天</option>
+      <option value="30">30 天</option>
+    </select>
+    <button id="ev-apply" class="primary">应用</button>
+  </div>
+  <div class="panel"><div id="events"><span style="color:var(--muted)">—</span></div></div>
 </div>
 
-<div class="panel">
-  <h2>最近请求明细（今日，最新 50 条）</h2>
-  <div style="overflow-x:auto"><table id="rec"><thead>
-    <tr><th>时间</th><th>会话</th><th>模型</th><th style="text-align:right">缓存</th><th style="text-align:right">直连</th><th style="text-align:right">输出</th><th style="text-align:right">历史条数</th></tr>
-  </thead><tbody></tbody></table></div>
-</div>
-
-<div class="panel">
-  <h2>事件流（近 7 天）</h2>
-  <div id="events"><span style="color:var(--muted)">—</span></div>
+<!-- ============ 设置 ============ -->
+<div id="tab-settings" hidden>
+  <div class="panel">
+    <h2>采集设置（保存后立即生效）</h2>
+    <div class="form">
+      <div class="field">
+        <label><input type="checkbox" id="set-enabled"> 启用采集（总开关）</label>
+        <div class="hint">关闭后停止记录新请求，已有数据保留</div>
+      </div>
+      <div class="field">
+        <label>数据保留天数</label>
+        <input type="number" id="set-retain-days" min="1" max="3650">
+        <div class="hint">每次启动与手动清理时生效</div>
+      </div>
+      <div class="field">
+        <label>上下文重置判定 · 骤降比例</label>
+        <input type="number" id="set-drop-ratio" min="0.05" max="0.95" step="0.05">
+        <div class="hint">历史条数较上一轮下降超过该比例视为重置</div>
+      </div>
+      <div class="field">
+        <label>上下文重置判定 · 最小降幅（条）</label>
+        <input type="number" id="set-drop-min" min="1" max="1000">
+        <div class="hint">绝对降幅达到该条数才记录事件（防误报）</div>
+      </div>
+    </div>
+    <button id="set-save" class="primary">💾 保存设置</button>
+  </div>
+  <div class="panel">
+    <h2>数据维护</h2>
+    <div class="toolbar" style="margin-bottom:8px">
+      <button id="cleanup" class="danger">🧹 立即清理过期数据</button>
+      <span style="color:var(--muted)" id="stat-line">—</span>
+    </div>
+    <div class="info">
+      · 数据库：插件数据目录 <code>token_monitor.db</code>（SQLite / WAL）<br>
+      · 事件判定：context_reset（历史骤降）、system_change（system prompt 变化）<br>
+      · 估算口径：CJK ≈ 0.6 token/字、ASCII ≈ 0.25 token/字；图片 ≈ 85、音频 ≈ 200
+    </div>
+  </div>
 </div>
 
 <script>
 const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let bridge = null;
 
@@ -105,9 +194,11 @@ async function getBridge(){
   }
   throw new Error("面板桥接未就绪：请在 AstrBot 管理面板内打开本页（插件页面入口）");
 }
-async function api(path){
+async function api(path, method, body){
   if (!bridge) bridge = await getBridge();
-  let d = await bridge.apiGet(path);
+  let d;
+  if (method === "POST") d = await bridge.apiPost(path, body || {});
+  else d = await bridge.apiGet(path);
   if (d && typeof d === "object" && "status" in d){
     if (d.status !== "ok") throw new Error(d.message || d.status);
     d = ("data" in d) ? d.data : d;
@@ -127,9 +218,24 @@ function shortUmo(umo){
   const kind = m[1].startsWith("Group") ? "群" : (m[1].startsWith("Friend") ? "好友" : m[1]);
   return kind + " " + m[2];
 }
+let toastTimer;
+function toast(msg){
+  const t = $("#toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = "none", 3500);
+}
 function showErr(msg){ const e = $("#err"); e.style.display = "block"; e.textContent = String(msg || e.textContent); }
 function clearErr(){ $("#err").style.display = "none"; }
 
+// ==================== Tab ====================
+const loaded = { overview: false, records: false, events: false, settings: false };
+function showTab(name){
+  $$(".nav .tab").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+  ["overview","records","events","settings"].forEach(t => $("#tab-" + t).hidden = (t !== name));
+  if (!loaded[name]) loadTab(name).catch(showErr);
+}
+$$(".nav .tab").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+// ==================== 总览 ====================
 function deltaCard(k, today, yest, fmtFn){
   const t = fmtFn ? fmtFn(today) : fmt(today);
   let d = "";
@@ -165,7 +271,6 @@ function renderTrend(days, rows){
   const bw = Math.min(38, iw / rows.length * 0.62);
   const step = iw / rows.length;
   let s = "";
-  // y 轴刻度
   for (let i = 0; i <= 2; i++){
     const v = maxIn * i / 2, y = padT + ih - ih * i / 2;
     s += `<text x="${padL-6}" y="${y+4}" text-anchor="end" font-size="10" fill="var(--muted)">${fmt(v)}</text>`;
@@ -192,21 +297,13 @@ function renderTrend(days, rows){
 
 function renderTop(rows){
   $("#top tbody").innerHTML = (rows || []).map((r, i) =>
-    `<tr><td>${i+1}</td><td>${shortUmo(r.umo)}</td><td class="num">${fmt(r.tin)}</td><td class="num">${fmt(r.tout)}</td><td class="num">${r.n}</td></tr>`
+    `<tr class="click" data-umo="${r.umo}" title="点击在明细中查看"><td>${i+1}</td><td>${shortUmo(r.umo)}</td><td class="num">${fmt(r.tin)}</td><td class="num">${fmt(r.tout)}</td><td class="num">${r.n}</td></tr>`
   ).join("") || `<tr><td colspan="5" style="color:var(--muted)">暂无数据</td></tr>`;
-}
-
-function renderRecords(rows){
-  $("#rec tbody").innerHTML = (rows || []).map(r =>
-    `<tr><td>${String(r.ts).slice(5,16)}</td><td>${shortUmo(r.umo)}</td><td>${r.model||"—"}</td>` +
-    `<td class="num">${fmt(r.in_cached)}</td><td class="num">${fmt(r.in_other)}</td><td class="num">${fmt(r.out)}</td><td class="num">${r.history_msgs ?? "—"}</td></tr>`
-  ).join("") || `<tr><td colspan="7" style="color:var(--muted)">暂无数据</td></tr>`;
-}
-
-function renderEvents(rows){
-  $("#events").innerHTML = (rows && rows.length)
-    ? rows.map(e => `<div class="ev"><span class="t">${String(e.ts).slice(0,16)}</span><span class="tag ${e.type}">${e.type}</span>${shortUmo(e.umo)} — ${e.detail||""}</div>`).join("")
-    : `<span style="color:var(--muted)">近 7 天无事件</span>`;
+  $$("#top tbody tr.click").forEach(tr => tr.addEventListener("click", () => {
+    $("#rec-umo").value = tr.dataset.umo;
+    showTab("records");
+    loadRecords().catch(showErr);
+  }));
 }
 
 function renderAttr(a){
@@ -218,31 +315,98 @@ function renderAttr(a){
     seg("user","当前消息") + seg("extra","插件注入") + `<span>合计 ${Math.round(a.total)}/请求</span>`;
 }
 
+async function loadOverview(){
+  const days = document.querySelector("button.on[data-days]").dataset.days;
+  const [ov, tr, top, at] = await Promise.all([
+    api("overview"), api("trend/" + days), api("top/" + days + "/10"), api("attribution/7"),
+  ]);
+  renderOverview(ov); renderTrend(days, tr.trend); renderTop(top.top); renderAttr(at.attribution);
+  loaded.overview = true;
+}
+$$("button[data-days]").forEach(b => b.addEventListener("click", () => {
+  $$("button[data-days]").forEach(x => x.classList.remove("on"));
+  b.classList.add("on");
+  loadOverview().catch(showErr);
+}));
+
+// ==================== 明细 ====================
+function renderRecords(rows){
+  $("#rec tbody").innerHTML = (rows && rows.length) ? rows.map(r =>
+    `<tr><td>${String(r.ts).slice(5,16)}</td><td title="${r.umo}">${shortUmo(r.umo)}</td><td>${r.model||"—"}</td>` +
+    `<td class="num">${fmt(r.in_cached)}</td><td class="num">${fmt(r.in_other)}</td><td class="num">${fmt(r.out)}</td><td class="num">${r.history_msgs ?? "—"}</td></tr>`
+  ).join("") : `<tr><td colspan="7" style="color:var(--muted)">暂无数据</td></tr>`;
+}
+async function loadRecords(){
+  const days = $("#rec-days").value, limit = $("#rec-limit").value, umo = $("#rec-umo").value.trim();
+  const path = "records/" + days + "/" + limit + (umo ? "/" + encodeURIComponent(umo) : "");
+  const d = await api(path);
+  renderRecords(d.records);
+  loaded.records = true;
+}
+$("#rec-apply").addEventListener("click", () => loadRecords().catch(showErr));
+
+// ==================== 事件 ====================
+function renderEvents(rows){
+  $("#events").innerHTML = (rows && rows.length)
+    ? rows.map(e => `<div class="ev"><span class="t">${String(e.ts).slice(0,16)}</span><span class="tag ${e.type}">${e.type}</span>${shortUmo(e.umo)} — ${e.detail||""}</div>`).join("")
+    : `<span style="color:var(--muted)">范围内无事件</span>`;
+}
+async function loadEvents(){
+  const d = await api("events/" + $("#ev-days").value);
+  renderEvents(d.events);
+  loaded.events = true;
+}
+$("#ev-apply").addEventListener("click", () => loadEvents().catch(showErr));
+
+// ==================== 设置 ====================
+function renderSettings(s){
+  $("#set-enabled").checked = !!s.settings.enabled;
+  $("#set-retain-days").value = s.settings.retain_days;
+  $("#set-drop-ratio").value = s.settings.history_drop_ratio;
+  $("#set-drop-min").value = s.settings.history_drop_min_msgs;
+  const st = s.stats || {};
+  $("#stat-line").textContent =
+    `请求 ${st.requests||0} 条 · 事件 ${st.events||0} 条 · 库大小 ${fmt(st.db_bytes||0)}B`;
+}
+async function loadSettings(){
+  const d = await api("settings");
+  renderSettings(d);
+  loaded.settings = true;
+}
+$("#set-save").addEventListener("click", async () => {
+  try{
+    const payload = JSON.stringify({
+      enabled: $("#set-enabled").checked,
+      retain_days: Number($("#set-retain-days").value),
+      history_drop_ratio: Number($("#set-drop-ratio").value),
+      history_drop_min_msgs: Number($("#set-drop-min").value),
+    });
+    const d = await api("settings/save/" + encodeURIComponent(payload), "POST");
+    renderSettings(d); loadSettings().catch(()=>{});
+    toast("✅ 设置已保存并生效");
+  }catch(e){ showErr("保存失败：" + (e && e.message ? e.message : e)); }
+});
+$("#cleanup").addEventListener("click", async () => {
+  try{
+    const d = await api("actions/cleanup", "POST");
+    toast(`🧹 已清理 ${d.deleted} 条过期数据`);
+    loadSettings().catch(()=>{});
+  }catch(e){ showErr("清理失败：" + (e && e.message ? e.message : e)); }
+});
+
+// ==================== 主刷新 ====================
 async function load(){
   clearErr();
   try{
-    const days = document.querySelector("button.on[data-days]").dataset.days;
-    const [ov, tr, top, rec, ev, at] = await Promise.all([
-      api("overview"), api("trend/" + days), api("top/" + days + "/10"),
-      api("records/1/50"), api("events/7"), api("attribution/7"),
-    ]);
-    renderOverview(ov);
-    renderTrend(days, tr.trend);
-    renderTop(top.top);
-    renderRecords(rec.records);
-    renderEvents(ev.events);
-    renderAttr(at.attribution);
+    await loadOverview();
+    if (loaded.records) await loadRecords();
+    if (loaded.events) await loadEvents();
+    if (loaded.settings) await loadSettings();
     $("#updated").textContent = "更新于 " + new Date().toLocaleTimeString();
   }catch(e){
     showErr("加载失败：" + (e && e.message ? e.message : e));
   }
 }
-
-document.querySelectorAll("button[data-days]").forEach(b => b.addEventListener("click", () => {
-  document.querySelectorAll("button[data-days]").forEach(x => x.classList.remove("on"));
-  b.classList.add("on");
-  load();
-}));
 $("#refresh").addEventListener("click", load);
 load();
 </script>

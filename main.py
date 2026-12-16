@@ -205,18 +205,22 @@ class TokenMonitorPlugin(Star):
         return {"status": "error", "message": msg}
 
     def register_routes(self) -> None:
-        """注册面板数据接口（路由带插件名前缀；days/limit 走路径参数）。"""
+        """注册面板数据接口（路由带插件名前缀；参数走路径，POST 用 URL 编码 JSON 载荷）。"""
         prefix = f"/{PLUGIN_NAME}"
         routes = [
-            (f"{prefix}/overview", self.api_overview, "总览（今日/昨日/近7天）"),
-            (f"{prefix}/trend/<days>", self.api_trend, "按天趋势"),
-            (f"{prefix}/top/<days>/<limit>", self.api_top, "会话排行"),
-            (f"{prefix}/records/<days>/<limit>", self.api_records, "明细记录"),
-            (f"{prefix}/events/<days>", self.api_events, "事件流"),
-            (f"{prefix}/attribution/<days>", self.api_attribution, "归因均值"),
+            (f"{prefix}/overview", self.api_overview, ["GET"], "总览（今日/昨日/近7天）"),
+            (f"{prefix}/trend/<days>", self.api_trend, ["GET"], "按天趋势"),
+            (f"{prefix}/top/<days>/<limit>", self.api_top, ["GET"], "会话排行"),
+            (f"{prefix}/records/<days>/<limit>", self.api_records, ["GET"], "明细记录"),
+            (f"{prefix}/records/<days>/<limit>/<path:umo_filter>", self.api_records, ["GET"], "明细记录（按会话过滤）"),
+            (f"{prefix}/events/<days>", self.api_events, ["GET"], "事件流"),
+            (f"{prefix}/attribution/<days>", self.api_attribution, ["GET"], "归因均值"),
+            (f"{prefix}/settings", self.api_settings, ["GET"], "查询设置与状态"),
+            (f"{prefix}/settings/save/<path:payload>", self.api_settings_save, ["POST"], "保存设置（URL 编码 JSON）"),
+            (f"{prefix}/actions/cleanup", self.api_action_cleanup, ["POST"], "立即清理过期数据"),
         ]
-        for route, handler, desc in routes:
-            self.context.register_web_api(route, handler, ["GET"], desc)
+        for route, handler, methods, desc in routes:
+            self.context.register_web_api(route, handler, methods, desc)
 
     async def api_overview(self, **kwargs: Any) -> dict[str, Any]:
         try:
@@ -246,11 +250,82 @@ class TokenMonitorPlugin(Star):
         except Exception as e:
             return self._err(str(e))
 
-    async def api_records(self, days: str = "1", limit: str = "100", **kwargs: Any) -> dict[str, Any]:
+    async def api_records(self, days: str = "1", limit: str = "100", umo_filter: str = "", **kwargs: Any) -> dict[str, Any]:
+        try:
+            umo = umo_filter or (kwargs.get("umo_filter") or "")
+            return self._ok({
+                "records": self.store.records(
+                    max(1, min(30, int(days))), max(1, min(500, int(limit))), umo_like=umo or None,
+                ),
+            })
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_settings(self, **kwargs: Any) -> dict[str, Any]:
         try:
             return self._ok({
-                "records": self.store.records(max(1, min(30, int(days))), max(1, min(500, int(limit)))),
+                "settings": {
+                    "enabled": bool(self.cfg.get("enabled", True)),
+                    "retain_days": int(self.cfg.get("retain_days", 90)),
+                    "history_drop_ratio": float(self.cfg.get("history_drop_ratio", 0.5)),
+                    "history_drop_min_msgs": int(self.cfg.get("history_drop_min_msgs", 20)),
+                },
+                "stats": self.store.stats(),
+                "note": ESTIMATION_NOTE,
             })
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_settings_save(self, payload: str = "", **kwargs: Any) -> dict[str, Any]:
+        """保存设置：payload 为 URL 编码的 JSON（路径参数机制，宿主已解码）。
+
+        保存后立即写回 config.json 并热生效（enabled / 事件阈值即时生效；
+        retain_days 于下次启动或手动清理时生效）。
+        """
+        try:
+            data = json.loads(payload or "{}")
+            if not isinstance(data, dict):
+                return self._err("载荷必须是 JSON 对象")
+            errors = []
+            if "enabled" in data:
+                self.cfg["enabled"] = bool(data["enabled"])
+            if "retain_days" in data:
+                try:
+                    self.cfg["retain_days"] = max(1, min(3650, int(data["retain_days"])))
+                except (TypeError, ValueError):
+                    errors.append("retain_days 必须是整数")
+            if "history_drop_ratio" in data:
+                try:
+                    self.cfg["history_drop_ratio"] = max(0.05, min(0.95, float(data["history_drop_ratio"])))
+                except (TypeError, ValueError):
+                    errors.append("history_drop_ratio 必须是 0.05~0.95 的数字")
+            if "history_drop_min_msgs" in data:
+                try:
+                    self.cfg["history_drop_min_msgs"] = max(1, min(1000, int(data["history_drop_min_msgs"])))
+                except (TypeError, ValueError):
+                    errors.append("history_drop_min_msgs 必须是整数")
+            if errors:
+                return self._err("；".join(errors))
+            self._save_own_config()
+            return self._ok({
+                "settings": {
+                    "enabled": bool(self.cfg.get("enabled", True)),
+                    "retain_days": int(self.cfg.get("retain_days", 90)),
+                    "history_drop_ratio": float(self.cfg.get("history_drop_ratio", 0.5)),
+                    "history_drop_min_msgs": int(self.cfg.get("history_drop_min_msgs", 20)),
+                },
+                "warnings": errors,
+            })
+        except json.JSONDecodeError as e:
+            return self._err(f"JSON 解析失败: {e}")
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_action_cleanup(self, **kwargs: Any) -> dict[str, Any]:
+        """立即按 retain_days 清理过期数据。"""
+        try:
+            n = self.store.cleanup(int(self.cfg.get("retain_days", 90)))
+            return self._ok({"deleted": n, "stats": self.store.stats()})
         except Exception as e:
             return self._err(str(e))
 
