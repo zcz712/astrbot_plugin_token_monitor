@@ -10,10 +10,12 @@ token 估算口径与 astrbot_plugin_cost_control 一致（见 estimator.py）�
 
 from __future__ import annotations
 
+import base64
 import copy
 import inspect
 import json
 import re
+import urllib.parse
 import uuid
 import zlib
 from datetime import datetime, timedelta
@@ -271,6 +273,8 @@ class TokenMonitorPlugin(Star):
     async def api_records(self, days: str = "1", limit: str = "100", umo_filter: str = "", **kwargs: Any) -> dict[str, Any]:
         try:
             umo = umo_filter or (kwargs.get("umo_filter") or "")
+            if "%" in umo:  # 防御：路径中的 percent 编码未被宿主解码时补一次解码
+                umo = urllib.parse.unquote(umo)
             return self._ok({
                 "records": self.store.records(
                     max(1, min(30, int(days))), max(1, min(500, int(limit))), umo_like=umo or None,
@@ -308,13 +312,21 @@ class TokenMonitorPlugin(Star):
             return self._err(str(e))
 
     async def api_settings_save(self, payload: str = "", **kwargs: Any) -> dict[str, Any]:
-        """保存设置：payload 为 URL 编码的 JSON（路径参数机制，宿主已解码）。
+        """保存设置：payload 为 Base64-URL 编码的 JSON（路径参数机制）。
 
+        用 Base64-URL 而非 percent 编码：字符集不含 % 与保留字符，任何中间层的
+        编码/解码层数都不会破坏内容。兼容旧的裸 JSON 形式。
         保存后立即写回 config.json 并热生效（enabled / 事件阈值 / 预算即时生效；
         retain_days 于下次启动或手动清理时生效；日报开关/时刻变化会重注册 CronJob）。
         """
         try:
-            data = json.loads(payload or "{}")
+            raw = payload or ""
+            if raw.startswith("%7B") or raw.startswith("%7b"):
+                raw = urllib.parse.unquote(raw)  # 防御：未解码的 percent 编码
+            if not raw.startswith("{"):
+                padded = raw + "=" * (-len(raw) % 4)
+                raw = base64.urlsafe_b64decode(padded.encode()).decode("utf-8")
+            data = json.loads(raw)
             if not isinstance(data, dict):
                 return self._err("载荷必须是 JSON 对象")
             errors = []

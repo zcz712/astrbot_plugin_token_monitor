@@ -276,10 +276,16 @@ function clearErr(){ $("#err").style.display = "none"; }
 
 // ==================== Tab ====================
 const loaded = { overview: false, records: false, events: false, settings: false };
+function loadTab(name){
+  if (name === "overview") return loadOverview();
+  if (name === "records") return loadRecords();
+  if (name === "events") return loadEvents();
+  if (name === "settings") return loadSettings();
+}
 function showTab(name){
   $$(".nav .tab").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   ["overview","records","events","settings"].forEach(t => $("#tab-" + t).hidden = (t !== name));
-  if (!loaded[name]) loadTab(name).catch(showErr);
+  if (!loaded[name]) Promise.resolve(loadTab(name)).catch(showErr);
 }
 $$(".nav .tab").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
@@ -349,8 +355,9 @@ function renderTop(rows){
   ).join("") || `<tr><td colspan="5" style="color:var(--muted)">暂无数据</td></tr>`;
   $$("#top tbody tr.click").forEach(tr => tr.addEventListener("click", () => {
     $("#rec-umo").value = tr.dataset.umo;
+    $("#rec-days").value = "7";  // 排行口径为近 7 天，明细同步用 7 天
     showTab("records");
-    loadRecords().catch(showErr);
+    Promise.resolve(loadRecords()).catch(showErr);
   }));
 }
 
@@ -430,6 +437,11 @@ async function loadSettings(){
   renderSettings(d);
   loaded.settings = true;
 }
+// Base64-URL 编码（无 % 与保留字符，任何编码层都不破坏内容）
+function b64url(s){
+  const b64 = btoa(unescape(encodeURIComponent(s)));
+  return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
 $("#set-save").addEventListener("click", async () => {
   try{
     const payload = JSON.stringify({
@@ -446,7 +458,7 @@ $("#set-save").addEventListener("click", async () => {
       ctx_alert_enabled: $("#set-ctx-alert").checked,
       ctx_alert_threshold: Number($("#set-ctx-threshold").value),
     });
-    const d = await api("settings/save/" + encodeURIComponent(payload), "POST");
+    const d = await api("settings/save/" + b64url(payload), "POST");
     renderSettings(d); loadSettings().catch(()=>{});
     toast("✅ 设置已保存并生效");
   }catch(e){ showErr("保存失败：" + (e && e.message ? e.message : e)); }
