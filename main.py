@@ -23,9 +23,12 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star
+from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .estimator import ESTIMATION_NOTE, estimate_tokens, str_tokens, tool_tokens
 from .store import Store
+
+PLUGIN_NAME = "astrbot_plugin_token_monitor"
 
 CONFIG_DEFAULTS = {
     "enabled": True,
@@ -146,9 +149,12 @@ class TokenMonitorPlugin(Star):
 
     # ==================== 配置 ====================
 
+    def _data_dir(self) -> Path:
+        return Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME
+
     def _load_own_config(self) -> None:
         try:
-            path = Path(str(self.get_data_dir())) / "config.json"
+            path = self._data_dir() / "config.json"
             if path.exists():
                 with open(path, encoding="utf-8") as f:
                     user = json.load(f)
@@ -159,7 +165,7 @@ class TokenMonitorPlugin(Star):
 
     def _save_own_config(self) -> None:
         try:
-            path = Path(str(self.get_data_dir())) / "config.json"
+            path = self._data_dir() / "config.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f, ensure_ascii=False, indent=2)
@@ -174,7 +180,7 @@ class TokenMonitorPlugin(Star):
     async def initialize(self):
         self._load_own_config()
         try:
-            db_path = Path(str(self.get_data_dir())) / "token_monitor.db"
+            db_path = self._data_dir() / "token_monitor.db"
             db_path.parent.mkdir(parents=True, exist_ok=True)
             self.store = Store(str(db_path))
             n = self.store.cleanup(int(self.cfg.get("retain_days", 90)))
