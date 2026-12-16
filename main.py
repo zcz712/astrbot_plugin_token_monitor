@@ -582,7 +582,7 @@ class TokenMonitorPlugin(Star):
                 "group_id": str(event.get_group_id() or ""),
                 "user_id": str(event.get_sender_id() or ""),
                 "provider_id": collect.get("provider_id", ""),
-                "model": collect.get("model", ""),
+                "model": collect.get("model", "") or str(_dig_dict(getattr(resp, "raw_completion", None), "model") or ""),
                 "in_cached": in_cached,
                 "in_other": in_other,
                 "out": out,
