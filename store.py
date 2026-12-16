@@ -168,6 +168,17 @@ class Store:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def records(self, days: int = 1, limit: int = 100) -> list[dict[str, Any]]:
+        start, end = self._range(days)
+        rows = self._con.execute(
+            """SELECT ts, umo, group_id, user_id, provider_id, model,
+                      in_cached, in_other, out, history_msgs
+               FROM requests WHERE ts BETWEEN ? AND ?
+               ORDER BY id DESC LIMIT ?""",
+            (start, end, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def attribution_avg(self, days: int = 7) -> dict[str, float] | None:
         start, end = self._range(days)
         rows = self._con.execute(

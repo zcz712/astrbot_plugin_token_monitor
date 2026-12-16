@@ -189,6 +189,82 @@ class TokenMonitorPlugin(Star):
         except Exception as e:
             logger.warning(f"[token_monitor] 存储初始化失败: {e}")
         self._save_own_config()
+        try:
+            self.register_routes()
+        except Exception as e:
+            logger.warning(f"[token_monitor] Web API 注册失败: {e}")
+
+    # ==================== Web API（M2 面板数据源） ====================
+
+    @staticmethod
+    def _ok(data: Any) -> dict[str, Any]:
+        return {"status": "ok", "data": data}
+
+    @staticmethod
+    def _err(msg: str) -> dict[str, Any]:
+        return {"status": "error", "message": msg}
+
+    def register_routes(self) -> None:
+        """注册面板数据接口（路由带插件名前缀；days/limit 走路径参数）。"""
+        prefix = f"/{PLUGIN_NAME}"
+        routes = [
+            (f"{prefix}/overview", self.api_overview, "总览（今日/昨日/近7天）"),
+            (f"{prefix}/trend/<days>", self.api_trend, "按天趋势"),
+            (f"{prefix}/top/<days>/<limit>", self.api_top, "会话排行"),
+            (f"{prefix}/records/<days>/<limit>", self.api_records, "明细记录"),
+            (f"{prefix}/events/<days>", self.api_events, "事件流"),
+            (f"{prefix}/attribution/<days>", self.api_attribution, "归因均值"),
+        ]
+        for route, handler, desc in routes:
+            self.context.register_web_api(route, handler, ["GET"], desc)
+
+    async def api_overview(self, **kwargs: Any) -> dict[str, Any]:
+        try:
+            today = datetime.now().strftime("%Y-%m-%d")
+            yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+            return self._ok({
+                "today": self.store.summary(date=today),
+                "yesterday": self.store.summary(date=yesterday),
+                "week": self.store.summary(days=7),
+            })
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_trend(self, days: str = "7", **kwargs: Any) -> dict[str, Any]:
+        try:
+            n = max(1, min(90, int(days)))
+            return self._ok({"days": n, "trend": self.store.daily_trend(n)})
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_top(self, days: str = "7", limit: str = "10", **kwargs: Any) -> dict[str, Any]:
+        try:
+            return self._ok({
+                "days": max(1, min(90, int(days))),
+                "top": self.store.top_umo(max(1, min(90, int(days))), limit=max(1, min(50, int(limit)))),
+            })
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_records(self, days: str = "1", limit: str = "100", **kwargs: Any) -> dict[str, Any]:
+        try:
+            return self._ok({
+                "records": self.store.records(max(1, min(30, int(days))), max(1, min(500, int(limit)))),
+            })
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_events(self, days: str = "7", **kwargs: Any) -> dict[str, Any]:
+        try:
+            return self._ok({"events": self.store.recent_events(max(1, min(90, int(days))), limit=50)})
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_attribution(self, days: str = "7", **kwargs: Any) -> dict[str, Any]:
+        try:
+            return self._ok({"attribution": self.store.attribution_avg(max(1, min(90, int(days))))})
+        except Exception as e:
+            return self._err(str(e))
 
     async def terminate(self):
         if self.store:

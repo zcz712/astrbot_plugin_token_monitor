@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token 监控面板</title>
+<style>
+:root{
+  --bg:#f5f6f8;--card:#ffffff;--fg:#1f2329;--muted:#8a919f;--line:#e5e7eb;
+  --accent:#3b82f6;--accent2:#f59e0b;--green:#10b981;--red:#ef4444;
+}
+@media (prefers-color-scheme: dark){
+  :root{--bg:#16181d;--card:#1f2228;--fg:#e8eaed;--muted:#9aa0aa;--line:#2e3238;}
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:16px}
+h1{font-size:18px;margin-bottom:4px}
+.sub{color:var(--muted);font-size:12px;margin-bottom:14px}
+.bar{display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap}
+button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 12px;cursor:pointer;font-size:13px}
+button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+button:hover{opacity:.85}
+.err{background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:8px;margin-bottom:12px;display:none;white-space:pre-wrap}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.card .k{color:var(--muted);font-size:12px}
+.card .v{font-size:20px;font-weight:600;margin-top:2px}
+.card .d{font-size:11px;margin-top:2px;color:var(--muted)}
+.up{color:var(--green)} .down{color:var(--red)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:16px}
+.panel h2{font-size:14px;margin-bottom:10px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:500}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.ev{padding:4px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.ev .t{color:var(--muted);margin-right:6px}
+.tag{display:inline-block;border-radius:4px;padding:0 6px;font-size:11px;margin-right:6px}
+.tag.context_reset{background:#7f1d1d22;color:#f87171}
+.tag.system_change{background:#92400e22;color:#fbbf24}
+.chart{width:100%;height:auto}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
+</style>
+</head>
+<body>
+<h1>📊 Token 监控面板</h1>
+<div class="sub">token 为唯一计量 · 估算口径：CJK ≈ 0.6/字、ASCII ≈ 0.25/字（与 cost_control 一致）</div>
+<div class="bar">
+  <span style="color:var(--muted)">趋势范围</span>
+  <button data-days="7" class="on">7 天</button>
+  <button data-days="14">14 天</button>
+  <button data-days="30">30 天</button>
+  <button id="refresh">↻ 刷新</button>
+  <span id="updated" style="color:var(--muted);font-size:12px"></span>
+</div>
+<div id="err" class="err"></div>
+
+<div class="cards" id="cards"></div>
+
+<div class="panel">
+  <h2>每日趋势（输入 = 缓存命中 + 直连；折线为缓存命中率）</h2>
+  <div id="trendwrap"><svg id="trend" class="chart" viewBox="0 0 720 230" preserveAspectRatio="xMidYMid meet"></svg></div>
+  <div class="legend">
+    <span><span class="dot" style="background:var(--accent)"></span>缓存命中输入</span>
+    <span><span class="dot" style="background:var(--accent2)"></span>直连输入</span>
+    <span><span class="dot" style="background:var(--green)"></span>缓存命中率</span>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>注入归因均值（近 7 天，每请求平均）</h2>
+  <div id="attr" style="color:var(--muted)">—</div>
+</div>
+
+<div class="panel">
+  <h2>会话排行（按输入 token，近 7 天）</h2>
+  <div style="overflow-x:auto"><table id="top"><thead>
+    <tr><th>#</th><th>会话</th><th style="text-align:right">输入</th><th style="text-align:right">输出</th><th style="text-align:right">请求</th></tr>
+  </thead><tbody></tbody></table></div>
+</div>
+
+<div class="panel">
+  <h2>最近请求明细（今日，最新 50 条）</h2>
+  <div style="overflow-x:auto"><table id="rec"><thead>
+    <tr><th>时间</th><th>会话</th><th>模型</th><th style="text-align:right">缓存</th><th style="text-align:right">直连</th><th style="text-align:right">输出</th><th style="text-align:right">历史条数</th></tr>
+  </thead><tbody></tbody></table></div>
+</div>
+
+<div class="panel">
+  <h2>事件流（近 7 天）</h2>
+  <div id="events"><span style="color:var(--muted)">—</span></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let bridge = null;
+
+async function getBridge(){
+  const t0 = Date.now();
+  while (Date.now() - t0 < 15000){
+    if (window.AstrBotPluginView && window.AstrBotPluginView.apiGet) return window.AstrBotPluginView;
+    await sleep(150);
+  }
+  throw new Error("面板桥接未就绪：请在 AstrBot 管理面板内打开本页（插件页面入口）");
+}
+async function api(path){
+  if (!bridge) bridge = await getBridge();
+  let d = await bridge.apiGet(path);
+  if (d && typeof d === "object" && "status" in d){
+    if (d.status !== "ok") throw new Error(d.message || d.status);
+    d = ("data" in d) ? d.data : d;
+  }
+  return d;
+}
+function fmt(n){
+  n = Math.round(n || 0);
+  if (n >= 1e8) return (n/1e8).toFixed(2) + "亿";
+  if (n >= 1e4) return (n/1e4).toFixed(1) + "万";
+  return String(n);
+}
+function pct(v){ return v == null ? "—" : Math.round(v*100) + "%"; }
+function shortUmo(umo){
+  const m = String(umo||"").match(/^(?:[^:]+):([^:]+):([^:]+)$/);
+  if (!m) return String(umo||"");
+  const kind = m[1].startsWith("Group") ? "群" : (m[1].startsWith("Friend") ? "好友" : m[1]);
+  return kind + " " + m[2];
+}
+function showErr(msg){ const e = $("#err"); e.style.display = "block"; e.textContent = String(msg || e.textContent); }
+function clearErr(){ $("#err").style.display = "none"; }
+
+function deltaCard(k, today, yest, fmtFn){
+  const t = fmtFn ? fmtFn(today) : fmt(today);
+  let d = "";
+  if (yest != null && today != null && yest !== 0){
+    const p = ((today - yest) / Math.abs(yest)) * 100;
+    const cls = p >= 0 ? "up" : "down";
+    d = `<div class="d">昨日 ${fmtFn ? fmtFn(yest) : fmt(yest)} · <span class="${cls}">${p>=0?"▲":"▼"}${Math.abs(p).toFixed(0)}%</span></div>`;
+  } else if (yest != null){
+    d = `<div class="d">昨日 ${fmtFn ? fmtFn(yest) : fmt(yest)}</div>`;
+  }
+  return `<div class="card"><div class="k">${k}</div><div class="v">${t}</div>${d}</div>`;
+}
+
+function renderOverview(o){
+  const t = o.today || {}, y = o.yesterday || {};
+  $("#cards").innerHTML =
+    deltaCard("请求（今日）", t.requests, y.requests) +
+    deltaCard("输入（今日）", t.in_total, y.in_total) +
+    deltaCard("缓存命中（今日）", t.in_cached, y.in_cached) +
+    deltaCard("直连输入（今日）", t.in_other, y.in_other) +
+    deltaCard("缓存命中率（今日）", t.hit_rate == null ? 0 : t.hit_rate*100, y.hit_rate == null ? null : y.hit_rate*100, v => pct(v/100)) +
+    deltaCard("输出（今日）", t.out, y.out) +
+    `<div class="card"><div class="k">近 7 天请求</div><div class="v">${(o.week&&o.week.requests)||0}</div><div class="d">平均每请求输入 ${fmt(o.week&&o.week.avg_in)}</div></div>`;
+}
+
+function renderTrend(days, rows){
+  const svg = $("#trend");
+  rows = rows || [];
+  if (!rows.length){ svg.innerHTML = `<text x="360" y="110" text-anchor="middle" fill="var(--muted)">暂无数据</text>`; return; }
+  const W = 720, H = 230, padL = 46, padR = 40, padT = 14, padB = 26;
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const maxIn = Math.max(1, ...rows.map(r => (r.c||0) + (r.o||0)));
+  const bw = Math.min(38, iw / rows.length * 0.62);
+  const step = iw / rows.length;
+  let s = "";
+  // y 轴刻度
+  for (let i = 0; i <= 2; i++){
+    const v = maxIn * i / 2, y = padT + ih - ih * i / 2;
+    s += `<text x="${padL-6}" y="${y+4}" text-anchor="end" font-size="10" fill="var(--muted)">${fmt(v)}</text>`;
+    s += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="var(--line)" stroke-width="0.5"/>`;
+  }
+  const pts = [];
+  rows.forEach((r, i) => {
+    const c = r.c || 0, o = r.o || 0;
+    const hc = ih * c / maxIn, ho = ih * o / maxIn;
+    const x = padL + step * i + (step - bw) / 2;
+    const y0 = padT + ih;
+    s += `<rect x="${x}" y="${y0-hc}" width="${bw}" height="${Math.max(0,hc)}" fill="var(--accent)" rx="2"><title>${r.d} 缓存 ${fmt(c)}</title></rect>`;
+    s += `<rect x="${x}" y="${y0-hc-ho}" width="${bw}" height="${Math.max(0,ho)}" fill="var(--accent2)" rx="2"><title>${r.d} 直连 ${fmt(o)}</title></rect>`;
+    s += `<text x="${x+bw/2}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${r.d.slice(5)}</text>`;
+    const hit = (c + o) ? c / (c + o) : null;
+    if (hit != null) pts.push([x + bw/2, padT + ih - ih * hit]);
+  });
+  if (pts.length > 1){
+    s += `<polyline points="${pts.map(p => p.join(",")).join(" ")}" fill="none" stroke="var(--green)" stroke-width="1.6"/>`;
+    pts.forEach(p => s += `<circle cx="${p[0]}" cy="${p[1]}" r="2.4" fill="var(--green)"/>`);
+  }
+  svg.innerHTML = s;
+}
+
+function renderTop(rows){
+  $("#top tbody").innerHTML = (rows || []).map((r, i) =>
+    `<tr><td>${i+1}</td><td>${shortUmo(r.umo)}</td><td class="num">${fmt(r.tin)}</td><td class="num">${fmt(r.tout)}</td><td class="num">${r.n}</td></tr>`
+  ).join("") || `<tr><td colspan="5" style="color:var(--muted)">暂无数据</td></tr>`;
+}
+
+function renderRecords(rows){
+  $("#rec tbody").innerHTML = (rows || []).map(r =>
+    `<tr><td>${String(r.ts).slice(5,16)}</td><td>${shortUmo(r.umo)}</td><td>${r.model||"—"}</td>` +
+    `<td class="num">${fmt(r.in_cached)}</td><td class="num">${fmt(r.in_other)}</td><td class="num">${fmt(r.out)}</td><td class="num">${r.history_msgs ?? "—"}</td></tr>`
+  ).join("") || `<tr><td colspan="7" style="color:var(--muted)">暂无数据</td></tr>`;
+}
+
+function renderEvents(rows){
+  $("#events").innerHTML = (rows && rows.length)
+    ? rows.map(e => `<div class="ev"><span class="t">${String(e.ts).slice(0,16)}</span><span class="tag ${e.type}">${e.type}</span>${shortUmo(e.umo)} — ${e.detail||""}</div>`).join("")
+    : `<span style="color:var(--muted)">近 7 天无事件</span>`;
+}
+
+function renderAttr(a){
+  if (!a || !a.total){ $("#attr").textContent = "暂无数据"; return; }
+  const total = a.total || 1;
+  const seg = (k, label) => `<span style="margin-right:14px">${label} <b style="color:var(--fg)">${Math.round(a[k])}</b>（${Math.round(a[k]/total*100)}%）</span>`;
+  $("#attr").innerHTML =
+    seg("history","会话历史") + seg("system","系统提示") + seg("tools","工具") +
+    seg("user","当前消息") + seg("extra","插件注入") + `<span>合计 ${Math.round(a.total)}/请求</span>`;
+}
+
+async function load(){
+  clearErr();
+  try{
+    const days = document.querySelector("button.on[data-days]").dataset.days;
+    const [ov, tr, top, rec, ev, at] = await Promise.all([
+      api("overview"), api("trend/" + days), api("top/" + days + "/10"),
+      api("records/1/50"), api("events/7"), api("attribution/7"),
+    ]);
+    renderOverview(ov);
+    renderTrend(days, tr.trend);
+    renderTop(top.top);
+    renderRecords(rec.records);
+    renderEvents(ev.events);
+    renderAttr(at.attribution);
+    $("#updated").textContent = "更新于 " + new Date().toLocaleTimeString();
+  }catch(e){
+    showErr("加载失败：" + (e && e.message ? e.message : e));
+  }
+}
+
+document.querySelectorAll("button[data-days]").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("button[data-days]").forEach(x => x.classList.remove("on"));
+  b.classList.add("on");
+  load();
+}));
+$("#refresh").addEventListener("click", load);
+load();
+</script>
+</body>
+</html>
