@@ -238,6 +238,7 @@ class TokenMonitorPlugin(Star):
             (f"{prefix}/settings/save/<path:payload>", self.api_settings_save, ["POST"], "保存设置（URL 编码 JSON）"),
             (f"{prefix}/actions/cleanup", self.api_action_cleanup, ["POST"], "立即清理过期数据"),
             (f"{prefix}/actions/report", self.api_action_report, ["POST"], "立即推送日报"),
+            (f"{prefix}/export/<days>", self.api_export, ["GET"], "导出近 N 天紧凑 JSON 摘要"),
         ]
         for route, handler, methods, desc in routes:
             self.context.register_web_api(route, handler, methods, desc)
@@ -416,6 +417,62 @@ class TokenMonitorPlugin(Star):
         try:
             r = await self.scheduler.daily_report()
             return self._ok({"sent": r["sent"], "targets": r["targets"], "text": r["text"]})
+        except Exception as e:
+            return self._err(str(e))
+
+    # ==================== ZCode 协作接口（导出摘要） ====================
+
+    def build_export(self, days: int) -> str:
+        """生成近 N 天紧凑 JSON 摘要（供 ZCode 会话直接粘贴分析）。"""
+        days = max(1, min(90, days))
+        total = self.store.summary(days=days)
+        trend = self.store.daily_trend(days)
+        top = self.store.top_umo(days, limit=10)
+        attr = self.store.attribution_avg(days)
+        models = self.store.by_model(days)
+        events = self.store.event_counts(days)
+        from datetime import timedelta
+
+        start_d = (datetime.now() - timedelta(days=days - 1)).strftime("%m-%d")
+        end_d = datetime.now().strftime("%m-%d")
+        p0 = {}
+        try:
+            agent = (self.context.get_config().get("agent") or {}).get("config", {})
+            comp = (agent.get("compression") or {})
+            p0 = {"max_turns": comp.get("max_turns"), "fallback_max_tokens": comp.get("fallback_max_tokens")}
+        except Exception:
+            pass
+        data = {
+            "range": f"{start_d}~{end_d}({days}d)",
+            "total": {
+                "req": total["requests"], "in_cached": total["in_cached"], "in_other": total["in_other"],
+                "out": total["out"], "hit": round(total["hit_rate"], 3) if total["hit_rate"] is not None else None,
+            },
+            "days": [{"d": r["d"][5:], "req": r["n"], "in_cached": r["c"] or 0, "in_other": r["o"] or 0, "out": r["ot"] or 0} for r in trend],
+            "top_sessions": [{"kind": ("G" if "Group" in r["umo"] else ("F" if "Friend" in r["umo"] else "?")),
+                              "id": r["umo"].split(":")[-1], "in_total": r["tin"], "req": r["n"]} for r in top],
+            "attribution_avg": {k: round(v) for k, v in (attr or {}).items()},
+            "models": {m["model"] or "?": {"req": m["n"], "in_total": m["tin"] or 0} for m in models},
+            "events": events,
+            "settings_snapshot": {
+                "enabled": self.cfg.get("enabled"),
+                "budget_global_daily": self.cfg.get("budget_global_daily"),
+                "budget_action": self.cfg.get("budget_action"),
+                "ctx_alert_threshold": self.cfg.get("ctx_alert_threshold"),
+                "astrbot_compression": p0,
+            },
+        }
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+    @staticmethod
+    def _chunk(text: str, maxlen: int = 2800) -> list[str]:
+        if len(text) <= maxlen:
+            return [text]
+        return [text[i : i + maxlen] for i in range(0, len(text), maxlen)]
+
+    async def api_export(self, days: str = "7", **kwargs: Any) -> dict[str, Any]:
+        try:
+            return self._ok(json.loads(self.build_export(max(1, min(90, int(days))))))
         except Exception as e:
             return self._err(str(e))
 
@@ -656,9 +713,16 @@ class TokenMonitorPlugin(Star):
             elif sub in ("report", "日报"):
                 r = await self.scheduler.daily_report()
                 yield event.plain_result(f"✅ 日报已推送 {r['sent']}/{r['targets']} 个会话\n\n{r['text']}")
+            elif sub in ("export", "导出"):
+                days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 7
+                text = self.build_export(max(1, min(90, days)))
+                chunks = self._chunk(text, 2800)
+                for i, chunk in enumerate(chunks):
+                    head = f"[ZCode 协作摘要 {i + 1}/{len(chunks)}]\n" if len(chunks) > 1 else ""
+                    yield event.plain_result(head + chunk)
             else:
                 yield event.plain_result(
-                    "用法：/token [today|yesterday|week|session <群号> [天数]|events [天数]|report]"
+                    "用法：/token [today|yesterday|week|session <群号> [天数]|events [天数]|report|export [天数]]"
                 )
         except Exception as e:
             logger.error(f"[token_monitor] 命令执行失败: {e}")

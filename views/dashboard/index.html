@@ -221,6 +221,20 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
     </div>
   </div>
   <div class="panel">
+    <h2>ZCode 协作导出（生成紧凑 JSON，复制后粘贴给 ZCode 即可完成分析）</h2>
+    <div class="toolbar">
+      <span style="color:var(--muted)">范围</span>
+      <select id="exp-days">
+        <option value="7" selected>7 天</option><option value="14">14 天</option>
+        <option value="30">30 天</option><option value="90">90 天</option>
+      </select>
+      <button id="exp-gen" class="primary">📋 生成导出 JSON</button>
+      <button id="exp-copy">复制</button>
+    </div>
+    <textarea id="exp-out" readonly placeholder="点击「生成导出 JSON」后，复制此处内容粘贴给 ZCode"
+      style="width:100%;height:120px;font-size:11px;font-family:ui-monospace,monospace;white-space:pre;overflow:auto"></textarea>
+  </div>
+  <div class="panel">
     <h2>数据维护</h2>
     <div class="toolbar" style="margin-bottom:8px">
       <button id="cleanup" class="danger">🧹 立即清理过期数据</button>
@@ -504,6 +518,25 @@ $("#report-now").addEventListener("click", async () => {
     const d = await api("actions/report", "POST");
     toast(`📤 日报已推送 ${d.sent}/${d.targets} 个会话`);
   }catch(e){ showErr("推送失败：" + (e && e.message ? e.message : e)); }
+});
+let expText = "";
+$("#exp-gen").addEventListener("click", async () => {
+  try{
+    expText = JSON.stringify(await api("export/" + $("#exp-days").value));
+    $("#exp-out").value = expText;
+    toast("✅ 导出已生成（" + expText.length + " 字符）");
+  }catch(e){ showErr("生成失败：" + (e && e.message ? e.message : e)); }
+});
+$("#exp-copy").addEventListener("click", async () => {
+  const text = expText || $("#exp-out").value;
+  if (!text){ toast("请先生成导出"); return; }
+  try{
+    await navigator.clipboard.writeText(text);
+    toast("📋 已复制到剪贴板");
+  }catch(e){
+    $("#exp-out").select(); document.execCommand("copy");
+    toast("📋 已复制（降级方式）");
+  }
 });
 $("#cleanup").addEventListener("click", async () => {
   try{

@@ -168,6 +168,24 @@ class Store:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def by_model(self, days: int = 7) -> list[dict[str, Any]]:
+        start, end = self._range(days)
+        rows = self._con.execute(
+            """SELECT model, COUNT(*) n, SUM(in_cached+in_other) tin, SUM(out) tot
+               FROM requests WHERE ts BETWEEN ? AND ?
+               GROUP BY model ORDER BY tin DESC""",
+            (start, end),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def event_counts(self, days: int = 7) -> dict[str, int]:
+        start, end = self._range(days)
+        rows = self._con.execute(
+            "SELECT type, COUNT(*) n FROM events WHERE ts BETWEEN ? AND ? GROUP BY type",
+            (start, end),
+        ).fetchall()
+        return {r["type"]: r["n"] for r in rows}
+
     def records(self, days: int = 1, limit: int = 100, umo_like: str | None = None) -> list[dict[str, Any]]:
         start, end = self._range(days)
         sql = """SELECT ts, umo, group_id, user_id, provider_id, model,
