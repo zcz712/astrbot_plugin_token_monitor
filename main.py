@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import re
 import uuid
 import zlib
 from datetime import datetime, timedelta
@@ -26,6 +27,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .estimator import ESTIMATION_NOTE, estimate_tokens, str_tokens, tool_tokens
+from .scheduler import DEFAULT_TARGETS, Scheduler
 from .store import Store
 
 PLUGIN_NAME = "astrbot_plugin_token_monitor"
@@ -36,6 +38,19 @@ CONFIG_DEFAULTS = {
     # 事件判定：历史条数骤降（较上一轮下降比例超阈值且绝对降幅达标）
     "history_drop_ratio": 0.5,
     "history_drop_min_msgs": 20,
+    # M3 日报
+    "enable_daily_report": True,
+    "daily_report_time": "09:00",
+    "daily_report_targets": list(DEFAULT_TARGETS),
+    # M3 token 预算（0 = 关闭；动作 notify=仅提醒放行 / stop=拦截本次请求）
+    "budget_global_daily": 0,
+    "budget_per_session_daily": 0,
+    "budget_action": "notify",
+    "budget_cooldown_seconds": 3600,
+    # M3 上下文规模告警（0 = 关闭）
+    "ctx_alert_enabled": True,
+    "ctx_alert_threshold": 50000,
+    "ctx_alert_cooldown_seconds": 3600,
 }
 
 TOP_LIMIT = 5
@@ -144,6 +159,7 @@ class TokenMonitorPlugin(Star):
         self.context = context
         self.cfg = dict(CONFIG_DEFAULTS)
         self.store: Store | None = None
+        self.scheduler = Scheduler(self)
         self._snapshots: dict[int, dict[str, Any]] = {}
         self._last_sig: dict[str, tuple[int | None, str | None]] = {}
 
@@ -193,6 +209,7 @@ class TokenMonitorPlugin(Star):
             self.register_routes()
         except Exception as e:
             logger.warning(f"[token_monitor] Web API 注册失败: {e}")
+        await self.scheduler.register_cron()
 
     # ==================== Web API（M2 面板数据源） ====================
 
@@ -218,6 +235,7 @@ class TokenMonitorPlugin(Star):
             (f"{prefix}/settings", self.api_settings, ["GET"], "查询设置与状态"),
             (f"{prefix}/settings/save/<path:payload>", self.api_settings_save, ["POST"], "保存设置（URL 编码 JSON）"),
             (f"{prefix}/actions/cleanup", self.api_action_cleanup, ["POST"], "立即清理过期数据"),
+            (f"{prefix}/actions/report", self.api_action_report, ["POST"], "立即推送日报"),
         ]
         for route, handler, methods, desc in routes:
             self.context.register_web_api(route, handler, methods, desc)
@@ -261,15 +279,28 @@ class TokenMonitorPlugin(Star):
         except Exception as e:
             return self._err(str(e))
 
+    def _all_settings(self) -> dict[str, Any]:
+        return {
+            "enabled": bool(self.cfg.get("enabled", True)),
+            "retain_days": int(self.cfg.get("retain_days", 90)),
+            "history_drop_ratio": float(self.cfg.get("history_drop_ratio", 0.5)),
+            "history_drop_min_msgs": int(self.cfg.get("history_drop_min_msgs", 20)),
+            "enable_daily_report": bool(self.cfg.get("enable_daily_report", True)),
+            "daily_report_time": str(self.cfg.get("daily_report_time", "09:00")),
+            "daily_report_targets": list(self.cfg.get("daily_report_targets") or []),
+            "budget_global_daily": int(self.cfg.get("budget_global_daily", 0)),
+            "budget_per_session_daily": int(self.cfg.get("budget_per_session_daily", 0)),
+            "budget_action": str(self.cfg.get("budget_action", "notify")),
+            "budget_cooldown_seconds": int(self.cfg.get("budget_cooldown_seconds", 3600)),
+            "ctx_alert_enabled": bool(self.cfg.get("ctx_alert_enabled", True)),
+            "ctx_alert_threshold": int(self.cfg.get("ctx_alert_threshold", 50000)),
+            "ctx_alert_cooldown_seconds": int(self.cfg.get("ctx_alert_cooldown_seconds", 3600)),
+        }
+
     async def api_settings(self, **kwargs: Any) -> dict[str, Any]:
         try:
             return self._ok({
-                "settings": {
-                    "enabled": bool(self.cfg.get("enabled", True)),
-                    "retain_days": int(self.cfg.get("retain_days", 90)),
-                    "history_drop_ratio": float(self.cfg.get("history_drop_ratio", 0.5)),
-                    "history_drop_min_msgs": int(self.cfg.get("history_drop_min_msgs", 20)),
-                },
+                "settings": self._all_settings(),
                 "stats": self.store.stats(),
                 "note": ESTIMATION_NOTE,
             })
@@ -279,8 +310,8 @@ class TokenMonitorPlugin(Star):
     async def api_settings_save(self, payload: str = "", **kwargs: Any) -> dict[str, Any]:
         """保存设置：payload 为 URL 编码的 JSON（路径参数机制，宿主已解码）。
 
-        保存后立即写回 config.json 并热生效（enabled / 事件阈值即时生效；
-        retain_days 于下次启动或手动清理时生效）。
+        保存后立即写回 config.json 并热生效（enabled / 事件阈值 / 预算即时生效；
+        retain_days 于下次启动或手动清理时生效；日报开关/时刻变化会重注册 CronJob）。
         """
         try:
             data = json.loads(payload or "{}")
@@ -304,20 +335,75 @@ class TokenMonitorPlugin(Star):
                     self.cfg["history_drop_min_msgs"] = max(1, min(1000, int(data["history_drop_min_msgs"])))
                 except (TypeError, ValueError):
                     errors.append("history_drop_min_msgs 必须是整数")
+            if "enable_daily_report" in data:
+                self.cfg["enable_daily_report"] = bool(data["enable_daily_report"])
+            cron_changed = False
+            if "daily_report_time" in data:
+                t = str(data["daily_report_time"]).strip()
+                try:
+                    parts = t.split(":")
+                    assert 0 <= int(parts[0]) <= 23 and 0 <= int(parts[1]) <= 59
+                    self.cfg["daily_report_time"] = f"{int(parts[0]):02d}:{int(parts[1]):02d}"
+                    cron_changed = True
+                except Exception:
+                    errors.append("daily_report_time 需为 HH:MM 24小时制")
+            if "daily_report_targets" in data:
+                raw = data["daily_report_targets"]
+                if isinstance(raw, str):
+                    raw = [x.strip() for x in re.split(r"[,;，；\s]+", raw) if x.strip()]
+                if isinstance(raw, list):
+                    self.cfg["daily_report_targets"] = [str(x).strip() for x in raw if str(x).strip()]
+                else:
+                    errors.append("daily_report_targets 必须是列表或逗号分隔字符串")
+            if "budget_global_daily" in data:
+                try:
+                    self.cfg["budget_global_daily"] = max(0, min(10**12, int(data["budget_global_daily"])))
+                except (TypeError, ValueError):
+                    errors.append("budget_global_daily 必须是非负整数")
+            if "budget_per_session_daily" in data:
+                try:
+                    self.cfg["budget_per_session_daily"] = max(0, min(10**12, int(data["budget_per_session_daily"])))
+                except (TypeError, ValueError):
+                    errors.append("budget_per_session_daily 必须是非负整数")
+            if "budget_action" in data:
+                v = str(data["budget_action"]).strip().lower()
+                if v in ("notify", "stop"):
+                    self.cfg["budget_action"] = v
+                else:
+                    errors.append("budget_action 只能是 notify 或 stop")
+            if "budget_cooldown_seconds" in data:
+                try:
+                    self.cfg["budget_cooldown_seconds"] = max(30, min(86400, int(data["budget_cooldown_seconds"])))
+                except (TypeError, ValueError):
+                    errors.append("budget_cooldown_seconds 必须是整数（≥30）")
+            if "ctx_alert_enabled" in data:
+                self.cfg["ctx_alert_enabled"] = bool(data["ctx_alert_enabled"])
+            if "ctx_alert_threshold" in data:
+                try:
+                    self.cfg["ctx_alert_threshold"] = max(0, min(10**7, int(data["ctx_alert_threshold"])))
+                except (TypeError, ValueError):
+                    errors.append("ctx_alert_threshold 必须是非负整数")
+            if "ctx_alert_cooldown_seconds" in data:
+                try:
+                    self.cfg["ctx_alert_cooldown_seconds"] = max(60, min(86400, int(data["ctx_alert_cooldown_seconds"])))
+                except (TypeError, ValueError):
+                    errors.append("ctx_alert_cooldown_seconds 必须是整数（≥60）")
             if errors:
                 return self._err("；".join(errors))
             self._save_own_config()
-            return self._ok({
-                "settings": {
-                    "enabled": bool(self.cfg.get("enabled", True)),
-                    "retain_days": int(self.cfg.get("retain_days", 90)),
-                    "history_drop_ratio": float(self.cfg.get("history_drop_ratio", 0.5)),
-                    "history_drop_min_msgs": int(self.cfg.get("history_drop_min_msgs", 20)),
-                },
-                "warnings": errors,
-            })
+            if cron_changed:
+                await self.scheduler.register_cron()
+            return self._ok({"settings": self._all_settings()})
         except json.JSONDecodeError as e:
             return self._err(f"JSON 解析失败: {e}")
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_action_report(self, **kwargs: Any) -> dict[str, Any]:
+        """立即构建并推送日报到配置目标。"""
+        try:
+            r = await self.scheduler.daily_report()
+            return self._ok({"sent": r["sent"], "targets": r["targets"], "text": r["text"]})
         except Exception as e:
             return self._err(str(e))
 
@@ -342,6 +428,7 @@ class TokenMonitorPlugin(Star):
             return self._err(str(e))
 
     async def terminate(self):
+        await self.scheduler.unregister_cron()
         if self.store:
             try:
                 self.store.close()
@@ -403,6 +490,16 @@ class TokenMonitorPlugin(Star):
         if not self._enabled(event):
             return
         try:
+            umo = str(getattr(event, "unified_msg_origin", "") or "")
+            if await self.scheduler.check_budget(event, umo):
+                try:
+                    event._token_monitor_blocked = True
+                except Exception:
+                    pass
+                return
+        except Exception as e:
+            logger.warning(f"[token_monitor] 预算判定失败: {e}")
+        try:
             snap = self._snapshot(req)
             self._snapshots[id(req)] = snap
             try:
@@ -418,8 +515,12 @@ class TokenMonitorPlugin(Star):
     async def on_llm_request_tail(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
         if not self._enabled(event):
             return
+        if getattr(event, "_token_monitor_blocked", False):
+            return
         try:
+            umo = str(getattr(event, "unified_msg_origin", "") or "")
             snap = self._snapshot(req)
+            await self.scheduler.check_context_size(event, umo, snap["history"])
             head = self._snapshots.pop(id(req), None)
             if head is None:
                 head = getattr(event, "_token_monitor_snap", None)
@@ -458,6 +559,8 @@ class TokenMonitorPlugin(Star):
     @filter.on_llm_response()
     async def on_llm_response(self, event: AstrMessageEvent, resp: Any) -> None:
         if not self._enabled(event) or not self.store:
+            return
+        if getattr(event, "_token_monitor_blocked", False):
             return
         try:
             in_cached, in_other, out = extract_usage(resp)
@@ -538,9 +641,12 @@ class TokenMonitorPlugin(Star):
                 for e in evs:
                     lines.append(f"[{e['ts'][:16]}] {e['type']} {e['umo']} — {e['detail']}")
                 yield event.plain_result("\n".join(lines))
+            elif sub in ("report", "日报"):
+                r = await self.scheduler.daily_report()
+                yield event.plain_result(f"✅ 日报已推送 {r['sent']}/{r['targets']} 个会话\n\n{r['text']}")
             else:
                 yield event.plain_result(
-                    "用法：/token [today|yesterday|week|session <群号> [天数]|events [天数]]"
+                    "用法：/token [today|yesterday|week|session <群号> [天数]|events [天数]|report]"
                 )
         except Exception as e:
             logger.error(f"[token_monitor] 命令执行失败: {e}")

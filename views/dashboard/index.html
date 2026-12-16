@@ -47,6 +47,7 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
 .tag{display:inline-block;border-radius:4px;padding:0 6px;font-size:11px;margin-right:6px}
 .tag.context_reset{background:#7f1d1d22;color:#f87171}
 .tag.system_change{background:#92400e22;color:#fbbf24}
+.tag.context_large{background:#1e3a8a22;color:#93c5fd}
 .chart{width:100%;height:auto}
 .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
 .dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
@@ -165,6 +166,53 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
       </div>
     </div>
     <button id="set-save" class="primary">💾 保存设置</button>
+    <span style="color:var(--muted);font-size:12px;margin-left:8px">日报开关/时刻变化会自动重排定时任务</span>
+  </div>
+  <div class="panel">
+    <h2>日报与预算（M3）</h2>
+    <div class="form">
+      <div class="field">
+        <label><input type="checkbox" id="set-report-enabled"> 启用每日 Token 日报</label>
+        <div class="hint">按下方时刻推送到目标会话（模板直读，无 AI 参与）</div>
+      </div>
+      <div class="field">
+        <label>日报推送时刻（HH:MM 24小时制）</label>
+        <input type="text" id="set-report-time" placeholder="09:00">
+      </div>
+      <div class="field">
+        <label>日报推送目标（逗号/分号分隔 umo 或群号）</label>
+        <input type="text" id="set-report-targets" placeholder="default:GroupMessage:375863164">
+        <div class="hint">umo 形如 default:GroupMessage:群号；好友为 default:FriendMessage:QQ号</div>
+      </div>
+      <div class="field">
+        <label>全局每日 token 预算（0 = 关闭）</label>
+        <input type="number" id="set-budget-global" min="0">
+        <div class="hint">输入+输出合计口径；无需价格数据</div>
+      </div>
+      <div class="field">
+        <label>单会话每日 token 预算（0 = 关闭）</label>
+        <input type="number" id="set-budget-session" min="0">
+      </div>
+      <div class="field">
+        <label>超限动作</label>
+        <select id="set-budget-action">
+          <option value="notify">notify · 仅提醒放行</option>
+          <option value="stop">stop · 拦截本次回复</option>
+        </select>
+        <div class="hint">提醒/拦截均有冷却（默认 1 小时）</div>
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="set-ctx-alert"> 启用上下文规模告警</label>
+        <div class="hint">会话历史估算 token 超阈值时记录事件并按冷却提醒</div>
+      </div>
+      <div class="field">
+        <label>上下文规模阈值（token）</label>
+        <input type="number" id="set-ctx-threshold" min="0">
+      </div>
+    </div>
+    <div class="toolbar">
+      <button id="report-now" class="primary">📤 立即推送日报</button>
+    </div>
   </div>
   <div class="panel">
     <h2>数据维护</h2>
@@ -360,10 +408,19 @@ $("#ev-apply").addEventListener("click", () => loadEvents().catch(showErr));
 
 // ==================== 设置 ====================
 function renderSettings(s){
-  $("#set-enabled").checked = !!s.settings.enabled;
-  $("#set-retain-days").value = s.settings.retain_days;
-  $("#set-drop-ratio").value = s.settings.history_drop_ratio;
-  $("#set-drop-min").value = s.settings.history_drop_min_msgs;
+  const st2 = s.settings;
+  $("#set-enabled").checked = !!st2.enabled;
+  $("#set-retain-days").value = st2.retain_days;
+  $("#set-drop-ratio").value = st2.history_drop_ratio;
+  $("#set-drop-min").value = st2.history_drop_min_msgs;
+  $("#set-report-enabled").checked = !!st2.enable_daily_report;
+  $("#set-report-time").value = st2.daily_report_time;
+  $("#set-report-targets").value = (st2.daily_report_targets || []).join(", ");
+  $("#set-budget-global").value = st2.budget_global_daily;
+  $("#set-budget-session").value = st2.budget_per_session_daily;
+  $("#set-budget-action").value = st2.budget_action;
+  $("#set-ctx-alert").checked = !!st2.ctx_alert_enabled;
+  $("#set-ctx-threshold").value = st2.ctx_alert_threshold;
   const st = s.stats || {};
   $("#stat-line").textContent =
     `请求 ${st.requests||0} 条 · 事件 ${st.events||0} 条 · 库大小 ${fmt(st.db_bytes||0)}B`;
@@ -380,11 +437,25 @@ $("#set-save").addEventListener("click", async () => {
       retain_days: Number($("#set-retain-days").value),
       history_drop_ratio: Number($("#set-drop-ratio").value),
       history_drop_min_msgs: Number($("#set-drop-min").value),
+      enable_daily_report: $("#set-report-enabled").checked,
+      daily_report_time: $("#set-report-time").value.trim(),
+      daily_report_targets: $("#set-report-targets").value.trim(),
+      budget_global_daily: Number($("#set-budget-global").value),
+      budget_per_session_daily: Number($("#set-budget-session").value),
+      budget_action: $("#set-budget-action").value,
+      ctx_alert_enabled: $("#set-ctx-alert").checked,
+      ctx_alert_threshold: Number($("#set-ctx-threshold").value),
     });
     const d = await api("settings/save/" + encodeURIComponent(payload), "POST");
     renderSettings(d); loadSettings().catch(()=>{});
     toast("✅ 设置已保存并生效");
   }catch(e){ showErr("保存失败：" + (e && e.message ? e.message : e)); }
+});
+$("#report-now").addEventListener("click", async () => {
+  try{
+    const d = await api("actions/report", "POST");
+    toast(`📤 日报已推送 ${d.sent}/${d.targets} 个会话`);
+  }catch(e){ showErr("推送失败：" + (e && e.message ? e.message : e)); }
 });
 $("#cleanup").addEventListener("click", async () => {
   try{
