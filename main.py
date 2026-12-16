@@ -1,0 +1,390 @@
+"""astrbot_plugin_token_monitor
+
+以 token 为唯一计量口径的轻量用量监控插件。
+M1：请求级采集（缓存命中/直连/输出 + 注入归因）+ SQLite 存储 + /token 命令查询。
+M2（规划中）：Web 面板；M3（规划中）：日报 + 预算 + 上下文规模告警。
+
+token 估算口径与 astrbot_plugin_cost_control 一致（见 estimator.py），
+保证新旧数据可比。
+"""
+
+from __future__ import annotations
+
+import copy
+import inspect
+import json
+import uuid
+import zlib
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.provider import ProviderRequest
+from astrbot.api.star import Context, Star
+
+from .estimator import ESTIMATION_NOTE, estimate_tokens, str_tokens, tool_tokens
+from .store import Store
+
+CONFIG_DEFAULTS = {
+    "enabled": True,
+    "retain_days": 90,
+    # 事件判定：历史条数骤降（较上一轮下降比例超阈值且绝对降幅达标）
+    "history_drop_ratio": 0.5,
+    "history_drop_min_msgs": 20,
+}
+
+TOP_LIMIT = 5
+
+
+def _num(v: Any) -> int | None:
+    try:
+        if v is None:
+            return None
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _dig_dict(obj: Any, *keys: str) -> Any:
+    """沿 attr/dict 混合结构取嵌套值。"""
+    cur = obj
+    for k in keys:
+        if cur is None:
+            return None
+        if isinstance(cur, dict):
+            cur = cur.get(k)
+        else:
+            cur = getattr(cur, k, None)
+    return cur
+
+
+def extract_usage(resp: Any) -> tuple[int, int, int]:
+    """从 LLMResponse 解析 (in_cached, in_other, out)。
+
+    优先 AstrBot 的 TokenUsage（resp.usage），缺失时回退 raw_completion
+    的 OpenAI / DeepSeek / Anthropic / Gemini 风格字段。
+    """
+    usage = getattr(resp, "usage", None)
+    raw = getattr(resp, "raw_completion", None)
+
+    in_other = _num(getattr(usage, "input_other", None)) or 0
+    in_cached = _num(getattr(usage, "input_cached", None)) or 0
+    out = _num(getattr(usage, "output", None)) or 0
+
+    raw_usage = _dig_dict(raw, "usage")
+    if in_cached == 0:
+        for path in (
+            ("prompt_tokens_details", "cached_tokens"),
+            ("input_tokens_details", "cached_tokens"),
+        ):
+            v = _num(_dig_dict(raw_usage, *path))
+            if v:
+                in_cached = v
+                break
+        if in_cached == 0:
+            v = _num(_dig_dict(raw_usage, "prompt_cache_hit_tokens"))  # DeepSeek
+            if v:
+                in_cached = v
+        if in_cached == 0:
+            v = _num(_dig_dict(raw_usage, "cache_read_input_tokens"))  # Anthropic
+            if v:
+                in_cached = v
+        if in_cached == 0:
+            v = _num(_dig_dict(raw_usage, "usage_metadata", "cached_content_token_count"))  # Gemini
+            if v:
+                in_cached = v
+
+    if in_other == 0:
+        prompt = _num(_dig_dict(raw_usage, "prompt_tokens")) or 0
+        if prompt > 0:
+            in_other = max(0, prompt - in_cached)
+    if out == 0:
+        out = _num(_dig_dict(raw_usage, "completion_tokens")) or 0
+
+    return in_cached, in_other, out
+
+
+def fmt_wan(n: int | float) -> str:
+    n = int(n)
+    if n >= 100_000_000:
+        return f"{n / 100_000_000:.2f}亿"
+    if n >= 10_000:
+        return f"{n / 10_000:.1f}万"
+    return str(n)
+
+
+def fmt_summary(title: str, s: dict[str, Any], top: list[dict[str, Any]] | None = None) -> str:
+    lines = [f"📊 {title}"]
+    if not s.get("requests"):
+        lines.append("暂无数据")
+        return "\n".join(lines)
+    hit = s.get("hit_rate")
+    hit_str = f"{hit * 100:.0f}%" if hit is not None else "—"
+    lines.append(
+        f"请求 {s['requests']} 次 | 输入 {fmt_wan(s['in_total'])}"
+        f"（缓存 {fmt_wan(s['in_cached'])} {hit_str} + 直连 {fmt_wan(s['in_other'])}）"
+        f" | 输出 {fmt_wan(s['out'])}"
+    )
+    lines.append(f"平均每请求输入 {fmt_wan(s['avg_in'])}")
+    if top:
+        lines.append("Top 会话：")
+        for i, r in enumerate(top, 1):
+            lines.append(f"{i}. {r['umo']} — {fmt_wan(r['tin'])} ({r['n']}次)")
+    return "\n".join(lines)
+
+
+class TokenMonitorPlugin(Star):
+    def __init__(self, context: Context, config: Any = None):
+        super().__init__(context)
+        self.context = context
+        self.cfg = dict(CONFIG_DEFAULTS)
+        self.store: Store | None = None
+        self._snapshots: dict[int, dict[str, Any]] = {}
+        self._last_sig: dict[str, tuple[int | None, str | None]] = {}
+
+    # ==================== 配置 ====================
+
+    def _load_own_config(self) -> None:
+        try:
+            path = Path(str(self.get_data_dir())) / "config.json"
+            if path.exists():
+                with open(path, encoding="utf-8") as f:
+                    user = json.load(f)
+                if isinstance(user, dict):
+                    self.cfg.update({k: v for k, v in user.items() if k in CONFIG_DEFAULTS})
+        except Exception as e:
+            logger.warning(f"[token_monitor] 读取自有配置失败，使用默认值: {e}")
+
+    def _save_own_config(self) -> None:
+        try:
+            path = Path(str(self.get_data_dir())) / "config.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self.cfg, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.warning(f"[token_monitor] 配置保存失败: {e}")
+
+    def _enabled(self, event: AstrMessageEvent) -> bool:
+        return bool(self.cfg.get("enabled", True))
+
+    # ==================== 生命周期 ====================
+
+    async def initialize(self):
+        self._load_own_config()
+        try:
+            db_path = Path(str(self.get_data_dir())) / "token_monitor.db"
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            self.store = Store(str(db_path))
+            n = self.store.cleanup(int(self.cfg.get("retain_days", 90)))
+            if n:
+                logger.info(f"[token_monitor] 已清理 {n} 条过期记录")
+        except Exception as e:
+            logger.warning(f"[token_monitor] 存储初始化失败: {e}")
+        self._save_own_config()
+
+    async def terminate(self):
+        if self.store:
+            try:
+                self.store.close()
+            except Exception:
+                pass
+            self.store = None
+
+    # ==================== 快照与事件 ====================
+
+    def _snapshot(self, req: ProviderRequest) -> dict[str, Any]:
+        system_prompt = getattr(req, "system_prompt", None) or ""
+        contexts = list(getattr(req, "contexts", None) or [])
+        prompt = getattr(req, "prompt", None)
+        system_t = str_tokens(system_prompt)
+        tools_t = tool_tokens(getattr(req, "func_tool", None))
+        history_t = estimate_tokens(contexts)
+        user_t = str_tokens(str(prompt)) if prompt else 0
+        return {
+            "system": system_t,
+            "tools": tools_t,
+            "history": history_t,
+            "user": user_t,
+            "total": system_t + tools_t + history_t + user_t,
+            "history_msgs": len(contexts),
+            "ctx_hash": f"{zlib.crc32(system_prompt.encode('utf-8', 'ignore')):08x}" if system_prompt else "",
+        }
+
+    def _check_events(self, event: AstrMessageEvent, snap: dict[str, Any]) -> None:
+        if not self.store:
+            return
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        if not umo:
+            return
+        last = self._last_sig.get(umo)
+        msgs = snap["history_msgs"]
+        h = snap["ctx_hash"]
+        if last is not None:
+            prev_msgs, prev_hash = last
+            try:
+                if (
+                    prev_msgs
+                    and msgs is not None
+                    and msgs < prev_msgs * float(self.cfg.get("history_drop_ratio", 0.5))
+                    and (prev_msgs - msgs) >= int(self.cfg.get("history_drop_min_msgs", 20))
+                ):
+                    self.store.save_event(umo, "context_reset", f"历史 {prev_msgs} → {msgs} 条")
+                if prev_hash and h and prev_hash != h:
+                    self.store.save_event(umo, "system_change", f"system hash {prev_hash} → {h}")
+            except Exception as e:
+                logger.debug(f"[token_monitor] 事件判定失败: {e}")
+        if len(self._last_sig) > 1000:
+            self._last_sig.pop(next(iter(self._last_sig)))
+        self._last_sig[umo] = (msgs, h)
+
+    # ==================== 钩子 ====================
+
+    @filter.on_llm_request(priority=100000)
+    async def on_llm_request_head(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
+        if not self._enabled(event):
+            return
+        try:
+            snap = self._snapshot(req)
+            self._snapshots[id(req)] = snap
+            try:
+                event._token_monitor_snap = copy.deepcopy(snap)
+                event._token_monitor_rid = uuid.uuid4().hex[:12]
+            except Exception:
+                pass
+            self._check_events(event, snap)
+        except Exception as e:
+            logger.warning(f"[token_monitor] head 快照失败: {e}")
+
+    @filter.on_llm_request(priority=-100000)
+    async def on_llm_request_tail(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
+        if not self._enabled(event):
+            return
+        try:
+            snap = self._snapshot(req)
+            head = self._snapshots.pop(id(req), None)
+            if head is None:
+                head = getattr(event, "_token_monitor_snap", None)
+            injected = max(0, snap["total"] - head["total"]) if head else 0
+            attr = {
+                "system": snap["system"],
+                "tools": snap["tools"],
+                "history": snap["history"],
+                "user": snap["user"],
+                "extra": injected,
+                "total": snap["total"],
+            }
+            provider_id = ""
+            try:
+                prov = self.context.get_using_provider()
+                if inspect.isawaitable(prov):
+                    prov = await prov
+                provider_id = str(getattr(prov, "provider_id", "") or "")
+            except Exception:
+                pass
+            model = str(getattr(req, "model", None) or "")
+            try:
+                event._token_monitor_collect = {
+                    "attribution": attr,
+                    "history_msgs": snap["history_msgs"],
+                    "ctx_hash": snap["ctx_hash"],
+                    "provider_id": provider_id,
+                    "model": model,
+                    "request_id": getattr(event, "_token_monitor_rid", None),
+                }
+            except Exception:
+                pass
+        except Exception as e:
+            logger.warning(f"[token_monitor] tail 快照失败: {e}")
+
+    @filter.on_llm_response()
+    async def on_llm_response(self, event: AstrMessageEvent, resp: Any) -> None:
+        if not self._enabled(event) or not self.store:
+            return
+        try:
+            in_cached, in_other, out = extract_usage(resp)
+            collect = getattr(event, "_token_monitor_collect", None) or {}
+            rec = {
+                "umo": str(getattr(event, "unified_msg_origin", "") or ""),
+                "group_id": str(event.get_group_id() or ""),
+                "user_id": str(event.get_sender_id() or ""),
+                "provider_id": collect.get("provider_id", ""),
+                "model": collect.get("model", ""),
+                "in_cached": in_cached,
+                "in_other": in_other,
+                "out": out,
+                "history_msgs": collect.get("history_msgs"),
+                "attribution": collect.get("attribution"),
+                "ctx_hash": collect.get("ctx_hash"),
+                "request_id": collect.get("request_id"),
+            }
+            self.store.save_request(rec)
+        except Exception as e:
+            logger.warning(f"[token_monitor] 响应采集失败: {e}")
+
+    # ==================== /token 命令（管理员） ====================
+
+    @filter.command("token")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def token_cmd(self, event: AstrMessageEvent):
+        if not self.store:
+            yield event.plain_result("[token_monitor] 存储未初始化")
+            return
+        text = (event.message_str or "").strip()
+        parts = text.split()
+        # 去掉命令词本身
+        if parts and parts[0].lower() == "token":
+            parts = parts[1:]
+        sub = parts[0].lower() if parts else "today"
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+
+        try:
+            if sub in ("today", "今日", ""):
+                s = self.store.summary(date=today)
+                top = self.store.top_umo(date=today)
+                yield event.plain_result(fmt_summary(f"Token 汇总（今日 {today}）", s, top))
+            elif sub in ("yesterday", "昨日", "昨天"):
+                s = self.store.summary(date=yesterday)
+                top = self.store.top_umo(date=yesterday)
+                yield event.plain_result(fmt_summary(f"Token 汇总（昨日 {yesterday}）", s, top))
+            elif sub in ("week", "周", "近7天"):
+                s = self.store.summary(days=7)
+                top = self.store.top_umo(days=7)
+                attr = self.store.attribution_avg(7)
+                msg = fmt_summary("Token 汇总（近 7 天）", s, top)
+                if attr and attr.get("total"):
+                    msg += (
+                        f"\n归因均值：history {attr['history']:.0f} / system {attr['system']:.0f}"
+                        f" / tools {attr['tools']:.0f} / user {attr['user']:.0f}"
+                        f" / 注入 {attr['extra']:.0f}（{ESTIMATION_NOTE}）"
+                    )
+                yield event.plain_result(msg)
+            elif sub in ("session", "会话"):
+                if len(parts) < 2:
+                    yield event.plain_result("用法：/token session <群号或umo> [天数，默认7]")
+                    return
+                key = parts[1]
+                days = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 7
+                s = self.store.summary(days=days, umo_like=key)
+                title = f"Token 汇总（{key} 近 {days} 天）"
+                yield event.plain_result(fmt_summary(title, s))
+            elif sub in ("events", "事件"):
+                days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 7
+                evs = self.store.recent_events(days=days, limit=20)
+                if not evs:
+                    yield event.plain_result(f"近 {days} 天无事件")
+                    return
+                lines = [f"📋 近 {days} 天事件（最多 20 条）"]
+                for e in evs:
+                    lines.append(f"[{e['ts'][:16]}] {e['type']} {e['umo']} — {e['detail']}")
+                yield event.plain_result("\n".join(lines))
+            else:
+                yield event.plain_result(
+                    "用法：/token [today|yesterday|week|session <群号> [天数]|events [天数]]"
+                )
+        except Exception as e:
+            logger.error(f"[token_monitor] 命令执行失败: {e}")
+            yield event.plain_result(f"[token_monitor] 查询失败：{e}")

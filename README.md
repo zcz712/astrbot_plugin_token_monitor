@@ -1,0 +1,48 @@
+# astrbot_plugin_token_monitor
+
+以 **token 为唯一计量**的轻量 AstrBot 用量监控插件。设计目标是把"用了多少 token、花在哪里、缓存健康吗"讲到一眼看懂——不做成本核算（金额体系整体移除）。
+
+> 设计动机：自 astrbot_plugin_cost_control（Leafiber）重写而来，价格部分对本项目无参考价值，故以 token 为主重建；token 估算口径与原插件一致（CJK ≈ 0.6/字、ASCII ≈ 0.25/字），新旧数据可比。
+
+## 功能
+
+### M1（当前版本）
+- **请求级采集**：每次 LLM 调用记录 输入（缓存命中 / 直连）/ 输出 token、模型、会话、用户
+- **注入归因**：请求前后快照差分，拆解 system / tools / history / user / 插件注入 占比
+- **事件诊断**：上下文重置（历史骤降）、system prompt 变化 两类事件
+- **管理员命令**：
+  - `/token` — 今日汇总
+  - `/token yesterday` — 昨日
+  - `/token week` — 近 7 天（含归因均值）
+  - `/token session <群号> [天数]` — 指定会话
+  - `/token events [天数]` — 最近事件
+
+### 规划中
+- M2：Web 面板（总览卡 / 趋势图 / 会话排行 / 明细 / 事件流，token 优先布局）
+- M3：每日日报（模板化一屏直读）+ token 预算安全网 + 上下文规模告警
+- M4：旧数据迁移与切换
+
+## 数据
+
+SQLite（WAL）存储于插件数据目录 `token_monitor.db`，两张表：
+
+- `requests`：ts, umo, group_id, user_id, provider_id, model, in_cached, in_other, out, history_msgs, attribution, ctx_hash, request_id
+- `events`：ts, umo, type(context_reset / system_change), detail
+
+默认保留 90 天（`config.json` 的 `retain_days` 可调）。
+
+## 安装
+
+AstrBot WebUI「插件管理」通过仓库地址安装：
+
+```
+https://github.com/zcz712/astrbot_plugin_token_monitor
+```
+
+## 致谢
+
+采集与归因的钩子机制、token 估算口径参考了 [astrbot_plugin_cost_control](https://github.com/leafliber/astrbot_plugin_cost_control)（Leafiber, MIT）的设计。
+
+## License
+
+MIT

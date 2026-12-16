@@ -1,0 +1,8 @@
+{
+    "enabled": {
+        "description": "启用本插件",
+        "hint": "总开关。其余参数在插件数据目录 config.json 中（带默认值，可省略）",
+        "type": "bool",
+        "default": true
+    }
+}
