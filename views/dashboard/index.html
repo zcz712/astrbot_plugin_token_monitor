@@ -27,6 +27,11 @@ button.danger{background:#7f1d1d;color:#fff;border-color:#7f1d1d}
 button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 select,input{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:13px}
 .err{background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:8px;margin-bottom:12px;display:none;white-space:pre-wrap}
+#tt{position:fixed;display:none;background:var(--card);border:1px solid var(--line);color:var(--fg);
+  padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.6;pointer-events:none;z-index:20;
+  box-shadow:0 4px 14px rgba(0,0,0,.22);white-space:nowrap}
+#trend *{pointer-events:none}
+#trend .hc{pointer-events:all}
 .toast{position:fixed;right:16px;bottom:16px;background:var(--card);border:1px solid var(--line);color:var(--fg);
   padding:10px 14px;border-radius:10px;display:none;box-shadow:0 4px 16px rgba(0,0,0,.25);z-index:9;max-width:60vw}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
@@ -63,6 +68,7 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
 <h1>📊 Token 监控面板</h1>
 <div class="sub">token 为唯一计量 · 估算口径：CJK ≈ 0.6/字、ASCII ≈ 0.25/字（与 cost_control 一致）</div>
 <div class="err" id="err"></div>
+<div id="tt"></div>
 <div class="toast" id="toast"></div>
 
 <div class="nav">
@@ -315,9 +321,11 @@ function renderOverview(o){
     `<div class="card"><div class="k">近 7 天请求</div><div class="v">${(o.week&&o.week.requests)||0}</div><div class="d">平均每请求输入 ${fmt(o.week&&o.week.avg_in)}</div></div>`;
 }
 
+let trendRows = [];
 function renderTrend(days, rows){
   const svg = $("#trend");
-  rows = rows || [];
+  trendRows = rows || [];
+  rows = trendRows;
   if (!rows.length){ svg.innerHTML = `<text x="360" y="110" text-anchor="middle" fill="var(--muted)">暂无数据</text>`; return; }
   const W = 720, H = 230, padL = 46, padR = 40, padT = 14, padB = 26;
   const iw = W - padL - padR, ih = H - padT - padB;
@@ -336,8 +344,8 @@ function renderTrend(days, rows){
     const hc = ih * c / maxIn, ho = ih * o / maxIn;
     const x = padL + step * i + (step - bw) / 2;
     const y0 = padT + ih;
-    s += `<rect x="${x}" y="${y0-hc}" width="${bw}" height="${Math.max(0,hc)}" fill="var(--accent)" rx="2"><title>${r.d} 缓存 ${fmt(c)}</title></rect>`;
-    s += `<rect x="${x}" y="${y0-hc-ho}" width="${bw}" height="${Math.max(0,ho)}" fill="var(--accent2)" rx="2"><title>${r.d} 直连 ${fmt(o)}</title></rect>`;
+    s += `<rect x="${x}" y="${y0-hc}" width="${bw}" height="${Math.max(0,hc)}" fill="var(--accent)" rx="2"/>`;
+    s += `<rect x="${x}" y="${y0-hc-ho}" width="${bw}" height="${Math.max(0,ho)}" fill="var(--accent2)" rx="2"/>`;
     s += `<text x="${x+bw/2}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${r.d.slice(5)}</text>`;
     const hit = (c + o) ? c / (c + o) : null;
     if (hit != null) pts.push([x + bw/2, padT + ih - ih * hit]);
@@ -346,8 +354,36 @@ function renderTrend(days, rows){
     s += `<polyline points="${pts.map(p => p.join(",")).join(" ")}" fill="none" stroke="var(--green)" stroke-width="1.6"/>`;
     pts.forEach(p => s += `<circle cx="${p[0]}" cy="${p[1]}" r="2.4" fill="var(--green)"/>`);
   }
+  // 每日整列透明热区（置于最上层），悬停显示当日数字
+  rows.forEach((r, i) => {
+    const x = padL + step * i;
+    s += `<rect class="hc" data-i="${i}" x="${x}" y="${padT}" width="${step}" height="${ih}" fill="transparent"/>`;
+  });
   svg.innerHTML = s;
 }
+
+function showTrendTip(i, e){
+  const r = trendRows[i];
+  if (!r) return;
+  const hit = (r.c + r.o) ? Math.round(r.c / (r.c + r.o) * 100) + "%" : "—";
+  const tt = $("#tt");
+  tt.innerHTML = `<b>${r.d}</b><br>`
+    + `请求 ${r.n || 0} 次<br>`
+    + `输入 ${fmt((r.c||0)+(r.o||0))} = 缓存 ${fmt(r.c||0)}（${hit}）+ 直连 ${fmt(r.o||0)}<br>`
+    + `输出 ${fmt(r.ot||0)}`;
+  tt.style.display = "block";
+  const w = tt.offsetWidth, h = tt.offsetHeight;
+  let x = e.clientX + 14, y = e.clientY + 14;
+  if (x + w > window.innerWidth - 8) x = e.clientX - w - 14;
+  if (y + h > window.innerHeight - 8) y = e.clientY - h - 14;
+  tt.style.left = x + "px"; tt.style.top = y + "px";
+}
+$("#trend").addEventListener("mousemove", e => {
+  const t = e.target;
+  if (t.classList && t.classList.contains("hc")) showTrendTip(+t.dataset.i, e);
+  else $("#tt").style.display = "none";
+});
+$("#trend").addEventListener("mouseleave", () => { $("#tt").style.display = "none"; });
 
 function renderTop(rows){
   $("#top tbody").innerHTML = (rows || []).map((r, i) =>
