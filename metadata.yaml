@@ -2,7 +2,7 @@ name: astrbot_plugin_token_monitor
 display_name: Token 用量监控
 desc: '以 token 为唯一计量的轻量用量监控：请求级采集（缓存命中/直连/输出 + 注入归因）、缓存事件诊断、/token 命令查询、Web 面板（总览/趋势/排行/明细/事件）、每日日报、token 预算与上下文规模告警、ZCode 协作导出。'
 help: 管理员命令：/token（今日）、/token yesterday、/token week、/token session <群号> [天数]、/token events [天数]、/token report（立即推日报）、/token export [天数]（生成 ZCode 协作 JSON 摘要）。面板从 WebUI 插件页面进入。
-version: v0.4.0
+version: v0.5.0
 author: zcz712
 repo: https://github.com/zcz712/astrbot_plugin_token_monitor
 views:

@@ -175,6 +175,15 @@ class Scheduler:
             if e["ts"].startswith(yesterday):
                 counts[e["type"]] = counts.get(e["type"], 0) + 1
         text = build_report_text(today_s, before_s, counts, p.store.top_umo(date=yesterday, limit=3), yesterday)
+        # 全口径段（对话 + 后台）
+        try:
+            full = p.store.pc_summary(date=yesterday)
+            if full["all"]["tok"]:
+                bg_tok = full["background"]["tok"]
+                bg_share = f"{bg_tok / full['all']['tok'] * 100:.0f}%" if full["all"]["tok"] else "—"
+                text += f"\n🌐 全口径 {full['all']['tok']:,} = 对话 {full['chat']['tok']:,} + 后台 {bg_tok:,}（{bg_share}）"
+        except Exception:
+            pass
         targets = list(self.p.cfg.get("daily_report_targets") or DEFAULT_TARGETS)
         sent = 0
         for umo in targets:
