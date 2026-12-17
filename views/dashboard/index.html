@@ -73,6 +73,7 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
 
 <div class="nav">
   <button class="tab on" data-tab="overview">总览</button>
+  <button class="tab" data-tab="fullscope">全口径</button>
   <button class="tab" data-tab="records">明细</button>
   <button class="tab" data-tab="events">事件</button>
   <button class="tab" data-tab="settings">设置</button>
@@ -131,6 +132,12 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
       <tr><th>时间</th><th>会话</th><th>模型</th><th style="text-align:right">缓存</th><th style="text-align:right">直连</th><th style="text-align:right">输出</th><th style="text-align:right">历史条数</th></tr>
     </thead><tbody></tbody></table></div>
   </div>
+</div>
+
+<!-- ============ 全口径 ============ -->
+<div id="tab-fullscope" hidden>
+  <div class="panel"><h2>🌐 全口径消耗 = 对话回复 + 插件后台</h2><div id="fs-cards" class="cards"></div></div>
+  <div class="panel"><h2>后台归属排行（按 token）</h2><div style="overflow-x:auto"><table id="fs-bg"><thead><tr><th>插件</th><th style="text-align:right">调用</th><th style="text-align:right">token</th></tr></thead><tbody></tbody></table></div></div>
 </div>
 
 <!-- ============ 事件 ============ -->
@@ -295,16 +302,17 @@ function showErr(msg){ const e = $("#err"); e.style.display = "block"; e.textCon
 function clearErr(){ $("#err").style.display = "none"; }
 
 // ==================== Tab ====================
-const loaded = { overview: false, records: false, events: false, settings: false };
+const loaded = { overview: false, records: false, events: false, settings: false, fullscope: false };
 function loadTab(name){
   if (name === "overview") return loadOverview();
+  if (name === "fullscope") return loadFullScope();
   if (name === "records") return loadRecords();
   if (name === "events") return loadEvents();
   if (name === "settings") return loadSettings();
 }
 function showTab(name){
   $$(".nav .tab").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
-  ["overview","records","events","settings"].forEach(t => $("#tab-" + t).hidden = (t !== name));
+  ["overview","fullscope","records","events","settings"].forEach(t => $("#tab-" + t).hidden = (t !== name));
   if (!loaded[name]) Promise.resolve(loadTab(name)).catch(showErr);
 }
 $$(".nav .tab").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -547,17 +555,38 @@ $("#cleanup").addEventListener("click", async () => {
 });
 
 // ==================== 主刷新 ====================
+let curScope = "overview";
 async function load(){
   clearErr();
   try{
     await loadOverview();
-    if (loaded.records) await loadRecords();
-    if (loaded.events) await loadEvents();
-    if (loaded.settings) await loadSettings();
+    if (loaded[curScope]) await loadTabData(curScope);
     $("#updated").textContent = "更新于 " + new Date().toLocaleTimeString();
-  }catch(e){
-    showErr("加载失败：" + (e && e.message ? e.message : e));
-  }
+  }catch(e){ showErr("加载失败：" + (e && e.message ? e.message : e)); }
+}
+async function loadTabData(name){
+  if (name === "fullscope") await loadFullScope();
+  else if (name === "records") await loadRecords();
+  else if (name === "events") await loadEvents();
+  else if (name === "settings") await loadSettings();
+  loaded[name] = true;
+}
+async function loadFullScope(){
+  const [ov, bgData] = await Promise.all([
+    api("overview_full/7"), api("bg/7/10")
+  ]);
+  const s = ov.summary;
+  const totalTok = s.all.tok;
+  const bgPct = s.bg_share != null ? Math.round(s.bg_share * 100) + "%" : "—";
+  $("#fs-cards").innerHTML =
+    `<div class="card"><div class="k">全口径调用</div><div class="v">${fmt(s.all.n)}</div></div>` +
+    `<div class="card"><div class="k">全口径输入</div><div class="v">${fmt(totalTok)}</div><div class="d">缓存 ${fmt(s.all.in_cached)} + 直连 ${fmt(s.all.in_other)}</div></div>` +
+    `<div class="card"><div class="k">后台消耗</div><div class="v">${fmt(s.background.tok)}</div><div class="d">占比 ${bgPct}</div></div>` +
+    `<div class="card"><div class="k">对话回复消耗</div><div class="v">${fmt(s.chat.tok)}</div><div class="d">${s.chat.n} 次</div></div>` +
+    `<div class="card"><div class="k">error 调用</div><div class="v">${fmt(s.all.err)}</div></div>`;
+  $("#fs-bg tbody").innerHTML = (bgData.bg || []).map(r =>
+    `<tr><td>${r.p}</td><td class="num">${r.n}</td><td class="num">${fmt(r.tok)}</td></tr>`
+  ).join("") || `<tr><td colspan="3" style="color:var(--muted)">暂无后台调用</td></tr>`;
 }
 $("#refresh").addEventListener("click", load);
 load();
