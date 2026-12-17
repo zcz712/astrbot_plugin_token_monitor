@@ -136,6 +136,15 @@ def fmt_wan(n: int | float) -> str:
     return str(n)
 
 
+def fmt_wan(n: int | float) -> str:
+    n = int(n)
+    if n >= 100_000_000:
+        return f"{n / 100_000_000:.2f}亿"
+    if n >= 10_000:
+        return f"{n / 10_000:.1f}万"
+    return str(n)
+
+
 def fmt_summary(title: str, s: dict[str, Any], top: list[dict[str, Any]] | None = None) -> str:
     lines = [f"📊 {title}"]
     if not s.get("requests"):
@@ -144,16 +153,27 @@ def fmt_summary(title: str, s: dict[str, Any], top: list[dict[str, Any]] | None 
     hit = s.get("hit_rate")
     hit_str = f"{hit * 100:.0f}%" if hit is not None else "—"
     lines.append(
-        f"请求 {s['requests']} 次 | 输入 {fmt_wan(s['in_total'])}"
-        f"（缓存 {fmt_wan(s['in_cached'])} {hit_str} + 直连 {fmt_wan(s['in_other'])}）"
-        f" | 输出 {fmt_wan(s['out'])}"
+        f"请求 {s['requests']} 次 | 输入 {fmt(s['in_total'])}"
+        f"（缓存 {fmt(s['in_cached'])} {hit_str} + 直连 {fmt(s['in_other'])}）"
+        f" | 输出 {fmt(s['out'])}"
     )
-    lines.append(f"平均每请求输入 {fmt_wan(s['avg_in'])}")
+    lines.append(f"平均每请求输入 {fmt(s['avg_in'])}")
     if top:
         lines.append("Top 会话：")
         for i, r in enumerate(top, 1):
-            lines.append(f"{i}. {r['umo']} — {fmt_wan(r['tin'])} ({r['n']}次)")
+            lines.append(f"{i}. {r['umo']} — {fmt(r['tin'])} ({r['n']}次)")
     return "\n".join(lines)
+
+
+def _full_line(full: dict[str, Any]) -> str:
+    """全口径行（附加到汇总文本末尾）。"""
+    a = full.get("all") or {}
+    if not a.get("tok"):
+        return ""
+    bg = full.get("background") or {}
+    chat = full.get("chat") or {}
+    share = f"{bg['tok']/a['tok']*100:.0f}%" if a["tok"] else "—"
+    return f"\n🌐 全口径 {fmt(a['tok'])} = 对话 {fmt(chat['tok'])} + 后台 {fmt(bg['tok'])}（{share}）"
 
 
 class TokenMonitorPlugin(Star):
@@ -736,14 +756,17 @@ class TokenMonitorPlugin(Star):
         try:
             if sub in ("today", "今日", ""):
                 s = self.store.summary(date=today)
+                full = self.store.pc_summary(date=today)
                 top = self.store.top_umo(date=today)
-                yield event.plain_result(fmt_summary(f"Token 汇总（今日 {today}）", s, top))
+                yield event.plain_result(fmt_summary(f"Token 汇总（今日 {today}）", s, top) + _full_line(full))
             elif sub in ("yesterday", "昨日", "昨天"):
                 s = self.store.summary(date=yesterday)
+                full = self.store.pc_summary(date=yesterday)
                 top = self.store.top_umo(date=yesterday)
-                yield event.plain_result(fmt_summary(f"Token 汇总（昨日 {yesterday}）", s, top))
+                yield event.plain_result(fmt_summary(f"Token 汇总（昨日 {yesterday}）", s, top) + _full_line(full))
             elif sub in ("week", "周", "近7天"):
                 s = self.store.summary(days=7)
+                full = self.store.pc_summary(days=7)
                 top = self.store.top_umo(days=7)
                 attr = self.store.attribution_avg(7)
                 msg = fmt_summary("Token 汇总（近 7 天）", s, top)
@@ -753,7 +776,7 @@ class TokenMonitorPlugin(Star):
                         f" / tools {attr['tools']:.0f} / user {attr['user']:.0f}"
                         f" / 注入 {attr['extra']:.0f}（{ESTIMATION_NOTE}）"
                     )
-                yield event.plain_result(msg)
+                yield event.plain_result(msg + _full_line(full))
             elif sub in ("session", "会话"):
                 if len(parts) < 2:
                     yield event.plain_result("用法：/token session <群号或umo> [天数，默认7]")

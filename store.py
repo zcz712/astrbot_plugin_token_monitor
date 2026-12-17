@@ -309,9 +309,11 @@ class Store:
         res: dict[str, dict] = {}
         for scope in ("all", "chat", "background"):
             if scope == "all":
-                w, args = "", (start, end)
+                w = " WHERE ts_local BETWEEN ? AND ?"
+                args = (start, end)
             else:
-                w, args = " WHERE scope=?", (start, end, scope)
+                w = " WHERE scope=? AND ts_local BETWEEN ? AND ?"
+                args = (scope, start, end)
             r = self._con.execute(
                 "SELECT COUNT(*) n, COALESCE(SUM(in_cached),0) c, COALESCE(SUM(in_other),0) o,"
                 " COALESCE(SUM(out),0) ot, COALESCE(SUM(CASE WHEN status='error' THEN 1 ELSE 0 END),0) err"
