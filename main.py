@@ -15,6 +15,7 @@ import copy
 import inspect
 import json
 import re
+import time
 import urllib.parse
 import uuid
 import zlib
@@ -164,6 +165,7 @@ class TokenMonitorPlugin(Star):
         self.scheduler = Scheduler(self)
         self._snapshots: dict[int, dict[str, Any]] = {}
         self._last_sig: dict[str, tuple[int | None, str | None]] = {}
+        self._last_pc_sync: float = 0.0
 
     # ==================== 配置 ====================
 
@@ -212,6 +214,29 @@ class TokenMonitorPlugin(Star):
         except Exception as e:
             logger.warning(f"[token_monitor] Web API 注册失败: {e}")
         await self.scheduler.register_cron()
+        self._run_pc_sync("startup")
+
+    def _core_db_path(self) -> str:
+        from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+        return str(Path(get_astrbot_data_path()) / "data_v4.db")
+
+    def _run_pc_sync(self, reason: str = "lazy") -> None:
+        """增量同步核心 chat_request_stats → provider_calls（全口径镜像）。"""
+        if not self.store:
+            return
+        try:
+            r = self.store.sync_provider_calls(self._core_db_path())
+            if r["imported"]:
+                logger.info(f"[token_monitor] 全口径同步({reason}): 导入 {r['imported']} 条（chat {r['chat']} / bg {r['background']}）")
+        except Exception as e:
+            logger.warning(f"[token_monitor] 全口径同步失败({reason}): {e}")
+
+    def _maybe_pc_sync(self) -> None:
+        now = time.time()
+        if now - self._last_pc_sync < 60:
+            return
+        self._last_pc_sync = now
+        self._run_pc_sync("lazy")
 
     # ==================== Web API（M2 面板数据源） ====================
 
@@ -239,6 +264,9 @@ class TokenMonitorPlugin(Star):
             (f"{prefix}/actions/cleanup", self.api_action_cleanup, ["POST"], "立即清理过期数据"),
             (f"{prefix}/actions/report", self.api_action_report, ["POST"], "立即推送日报"),
             (f"{prefix}/export/<days>", self.api_export, ["GET"], "导出近 N 天紧凑 JSON 摘要"),
+            (f"{prefix}/overview_full/<days>", self.api_overview_full, ["GET"], "全口径总览"),
+            (f"{prefix}/bg/<days>/<limit>", self.api_bg, ["GET"], "后台归属排行"),
+            (f"{prefix}/records_full/<days>/<limit>", self.api_records_full, ["GET"], "全口径明细"),
         ]
         for route, handler, methods, desc in routes:
             self.context.register_web_api(route, handler, methods, desc)
@@ -417,6 +445,41 @@ class TokenMonitorPlugin(Star):
         try:
             r = await self.scheduler.daily_report()
             return self._ok({"sent": r["sent"], "targets": r["targets"], "text": r["text"]})
+        except Exception as e:
+            return self._err(str(e))
+
+    # ==================== 全口径 API ====================
+
+    def _maybe_pc_sync(self) -> None:
+        now = time.time()
+        if now - self._last_pc_sync < 60:
+            return
+        self._last_pc_sync = now
+        self._run_pc_sync("lazy")
+
+    async def api_overview_full(self, days: str = "7", **kwargs: Any) -> dict[str, Any]:
+        """GET /overview_full/<days>：全口径总览（对话/后台拆分 + 按天序列）。"""
+        try:
+            self._maybe_pc_sync()
+            n = max(1, min(90, int(days)))
+            return self._ok({"days": n, "summary": self.store.pc_summary(days=n), "daily": self.store.pc_daily(days=n)})
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_bg(self, days: str = "7", limit: str = "10", **kwargs: Any) -> dict[str, Any]:
+        """GET /bg/<days>/<limit>：后台归属排行。"""
+        try:
+            self._maybe_pc_sync()
+            return self._ok({"days": max(1, min(90, int(days))),
+                             "bg": self.store.pc_bg_by_plugin(max(1, min(90, int(days))), max(1, min(50, int(limit))))})
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_records_full(self, days: str = "1", limit: str = "100", **kwargs: Any) -> dict[str, Any]:
+        """GET /records_full/<days>/<limit>：全口径明细。"""
+        try:
+            self._maybe_pc_sync()
+            return self._ok({"records": self.store.pc_records(max(1, min(30, int(days))), max(1, min(500, int(limit))))})
         except Exception as e:
             return self._err(str(e))
 

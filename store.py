@@ -47,6 +47,24 @@ def _now() -> str:
 
 
 class Store:
+    _PC_DDL = """
+    CREATE TABLE IF NOT EXISTS provider_calls (
+        core_id INTEGER PRIMARY KEY,
+        ts_local TEXT NOT NULL,
+        provider_id TEXT DEFAULT '',
+        model TEXT DEFAULT '',
+        umo TEXT DEFAULT '',
+        plugin_id TEXT DEFAULT '',
+        status TEXT DEFAULT 'completed',
+        in_cached INT NOT NULL DEFAULT 0,
+        in_other INT NOT NULL DEFAULT 0,
+        out INT NOT NULL DEFAULT 0,
+        duration REAL,
+        scope TEXT NOT NULL DEFAULT 'background'
+    );
+    CREATE INDEX IF NOT EXISTS idx_pc_ts ON provider_calls(ts_local);
+    """
+
     def __init__(self, db_path: str):
         self.db_path = db_path
         self._lock = threading.Lock()
@@ -54,6 +72,7 @@ class Store:
         self._con.row_factory = sqlite3.Row
         with self._lock:
             self._con.executescript(_SCHEMA)
+            self._con.executescript(self._PC_DDL)
             self._con.execute("PRAGMA journal_mode=WAL")
             self._con.commit()
 
@@ -233,3 +252,185 @@ class Store:
         if not n:
             return None
         return {k: v / n for k, v in sums.items()}
+
+    # ==================== 全口径（provider 层镜像） ====================
+
+    _PC_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS provider_calls (
+        core_id INTEGER PRIMARY KEY,
+        ts_local TEXT NOT NULL,
+        provider_id TEXT DEFAULT '',
+        model TEXT DEFAULT '',
+        umo TEXT DEFAULT '',
+        plugin_id TEXT DEFAULT '',
+        status TEXT DEFAULT 'completed',
+        in_cached INT NOT NULL DEFAULT 0,
+        in_other INT NOT NULL DEFAULT 0,
+        out INT NOT NULL DEFAULT 0,
+        duration REAL,
+        scope TEXT NOT NULL DEFAULT 'background'
+    );
+    CREATE INDEX IF NOT EXISTS idx_pc_ts ON provider_calls(ts_local);
+    """
+
+    def ensure_provider_calls(self):
+        with self._lock:
+            self._con.executescript(self._PC_SCHEMA)
+            self._con.commit()
+
+    def pc_max_core_id(self) -> int:
+        return self._con.execute("SELECT COALESCE(MAX(core_id), 0) FROM provider_calls").fetchone()[0]
+
+    def save_provider_calls(self, rows: list[tuple]) -> int:
+        if not rows:
+            return 0
+        with self._lock:
+            before = self._con.total_changes
+            self._con.executemany(
+                """INSERT OR IGNORE INTO provider_calls
+                   (core_id, ts_local, provider_id, model, umo, plugin_id, status,
+                    in_cached, in_other, out, duration, scope)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                rows,
+            )
+            self._con.commit()
+        return self._con.total_changes - before
+
+    def chat_pairs_for_match(self) -> dict[str, list[tuple]]:
+        """umo -> [(ts, in_cached, in_other, out)]（供 scope 匹配）。"""
+        idx: dict[str, list[tuple]] = {}
+        for r in self._con.execute("SELECT ts, umo, in_cached, in_other, out FROM requests"):
+            idx.setdefault(r["umo"] or "", []).append(
+                (r["ts"], r["in_cached"] or 0, r["in_other"] or 0, r["out"] or 0))
+        return idx
+
+    def pc_summary(self, days: int = 7, date: str | None = None) -> dict[str, dict]:
+        start, end = self._range(days, date)
+        res: dict[str, dict] = {}
+        for scope in ("all", "chat", "background"):
+            if scope == "all":
+                w, args = "", (start, end)
+            else:
+                w, args = " WHERE scope=?", (start, end, scope)
+            r = self._con.execute(
+                "SELECT COUNT(*) n, COALESCE(SUM(in_cached),0) c, COALESCE(SUM(in_other),0) o,"
+                " COALESCE(SUM(out),0) ot, COALESCE(SUM(CASE WHEN status='error' THEN 1 ELSE 0 END),0) err"
+                f" FROM provider_calls{w}", args).fetchone()
+            res[scope] = {
+                "n": r["n"], "in_cached": r["c"], "in_other": r["o"], "out": r["ot"],
+                "err": r["err"], "tok": (r["c"] or 0) + (r["o"] or 0) + (r["ot"] or 0),
+            }
+        all_tok = res["all"]["tok"]
+        res["bg_share"] = (res["background"]["tok"] / all_tok) if all_tok else None
+        return res
+
+    def pc_daily(self, days: int = 7) -> list[dict[str, Any]]:
+        start, end = self._range(days)
+        byday: dict[str, dict[str, Any]] = {}
+        for r in self._con.execute(
+            """SELECT substr(ts_local,1,10) d, scope, COUNT(*) n,
+               COALESCE(SUM(in_cached),0) c, COALESCE(SUM(in_other),0) o, COALESCE(SUM(out),0) ot,
+               COALESCE(SUM(CASE WHEN status='error' THEN 1 ELSE 0 END),0) err
+               FROM provider_calls WHERE ts_local BETWEEN ? AND ? GROUP BY d, scope ORDER BY d""",
+            (start, end)):
+            d = byday.setdefault(r["d"], {"d": r["d"], "chat_n": 0, "bg_n": 0, "chat_tok": 0, "bg_tok": 0, "err": 0, "req": 0})
+            tok = (r["c"] or 0) + (r["o"] or 0)
+            if r["scope"] == "chat":
+                d["chat_n"] += r["n"]; d["chat_tok"] += tok; d["out"] = d.get("out", 0) + (r["ot"] or 0); d["req"] += r["n"]
+            else:
+                d["bg_n"] += r["n"]; d["bg_tok"] += tok
+            d["err"] += r["err"]
+        return sorted(byday.values(), key=lambda x: x["d"])
+
+    def pc_bg_by_plugin(self, days: int = 7, limit: int = 10) -> list[dict[str, Any]]:
+        start, end = self._range(days)
+        rows = self._con.execute(
+            """SELECT COALESCE(NULLIF(plugin_id,''),'(无归属)') p, COUNT(*) n,
+               COALESCE(SUM(in_cached+in_other+out),0) tok
+               FROM provider_calls WHERE ts_local BETWEEN ? AND ? AND scope='background'
+               GROUP BY p ORDER BY tok DESC LIMIT ?""", (start, end, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def pc_records(self, days: int = 1, limit: int = 100) -> list[dict[str, Any]]:
+        start, end = self._range(days)
+        rows = self._con.execute(
+            """SELECT ts_local, umo, plugin_id, model, status, in_cached, in_other, out, duration
+               FROM provider_calls WHERE ts_local BETWEEN ? AND ? ORDER BY core_id DESC LIMIT ?""",
+            (start, end, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def pc_err_count(self, days: int = 7) -> int:
+        start, end = self._range(days)
+        return self._con.execute(
+            "SELECT COUNT(*) FROM provider_calls WHERE ts_local BETWEEN ? AND ? AND status='error'",
+            (start, end)).fetchone()[0]
+
+    def sync_provider_calls(self, core_db_path: str) -> dict[str, int]:
+        """增量同步核心 chat_request_stats → provider_calls（幂等，core_id 为游标与主键）。
+
+        scope 判定（尽力而为）：status=error → background；
+        completed 与 requests 表 (umo 相同 + token 三元组相等 + |Δt|≤180s) 匹配 → chat；
+        未匹配 → background。
+        """
+        core = sqlite3.connect(f"file:{core_db_path}?mode=ro", uri=True, timeout=15)
+        core.row_factory = sqlite3.Row
+        try:
+            cursor = self._con.execute("SELECT COALESCE(MAX(core_id), 0) FROM provider_calls").fetchone()[0]
+            rows = core.execute(
+                """SELECT id, created_at, provider_id, provider_model, umo, plugin_id, status,
+                   token_input_cached, token_input_other, token_output, duration
+                   FROM chat_request_stats WHERE id > ? ORDER BY id""", (cursor,)).fetchall()
+            if not rows:
+                return {"imported": 0, "chat": 0, "background": 0}
+
+            chat_idx: dict[str, list[tuple]] = {}
+            for r in self._con.execute("SELECT ts, umo, in_cached, in_other, out FROM requests"):
+                chat_idx.setdefault(r["umo"] or "", []).append(
+                    (r["ts"], r["in_cached"] or 0, r["in_other"] or 0, r["out"] or 0))
+
+            def to_local(s: str) -> str:
+                s = s.strip()
+                try:
+                    if "." in s:
+                        dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S.%f")
+                    else:
+                        dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    return s
+                return (dt + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+
+            ins: list[tuple] = []
+            n_chat = n_bg = 0
+            for r in rows:
+                ts_l = to_local(r["created_at"])
+                status = (r["status"] or "completed").strip().lower()
+                ic = r["token_input_cached"] or 0
+                io = r["token_input_other"] or 0
+                ot = r["token_output"] or 0
+                scope = "background"
+                if status == "completed":
+                    cands = chat_idx.get(r["umo"] or "", [])
+                    for (ts2, c2, o2, t2) in cands:
+                        if (c2, o2, t2) != (ic, io, ot):
+                            continue
+                        try:
+                            d1 = datetime.strptime(ts2, "%Y-%m-%d %H:%M:%S")
+                            d2 = datetime.strptime(ts_l, "%Y-%m-%d %H:%M:%S")
+                        except ValueError:
+                            continue
+                        if abs((d1 - d2).total_seconds()) <= 180:
+                            scope = "chat"
+                            break
+                ins.append((r["id"], ts_l, r["provider_id"] or "", r["provider_model"] or "",
+                            r["umo"] or "", "", status, ic, io, ot, r["duration"], scope))
+            with self._lock:
+                self._con.executemany(
+                    """INSERT OR IGNORE INTO provider_calls
+                       (core_id, ts_local, provider_id, model, umo, plugin_id, status,
+                        in_cached, in_other, out, duration, scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ins)
+                self._con.commit()
+            n_chat = sum(1 for x in ins if x[11] == "chat")
+            return {"imported": len(ins), "chat": n_chat, "background": len(ins) - n_chat}
+        finally:
+            core.close()
