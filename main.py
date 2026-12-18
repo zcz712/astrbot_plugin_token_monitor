@@ -521,9 +521,10 @@ class TokenMonitorPlugin(Star):
         """GET /overview_full/<rng>：全口径总览（当前窗口 + 上一同等范围环比 + 按天序列）。"""
         try:
             self._maybe_pc_sync()
-            days, shift, label = _norm_rng(rng)
+            days, shift = _norm_rng(rng)
+            label, plabel = _range_labels(rng, days, shift)
             return self._ok({
-                "range": rng, "label": label, "plabel": _prev_label(label),
+                "range": rng, "label": label, "plabel": plabel,
                 "days_n": days, "shift": shift,
                 "summary": self.store.pc_summary(days=days, shift=shift),
                 "prev_summary": self.store.pc_summary(days=days, shift=shift + days),
