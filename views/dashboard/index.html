@@ -505,7 +505,7 @@ function renderRecords(rows){
 async function loadRecords(){
   const r = rangeCfg();
   const limit = Number($("#rec-limit").value) || 100;
-  const d = await api("records_full/" + r.days + "/" + limit);
+  const d = await api("records_full/" + r.days + "/" + limit + "/" + r.shift);
   $("#rec-range-label").textContent = r.label;
   lastFullRows = d.records || [];
   const sel = $("#rec-model"), cur = sel.value;

@@ -319,6 +319,7 @@ class TokenMonitorPlugin(Star):
             (f"{prefix}/overview_full/<rng>", self.api_overview_full, ["GET"], "全口径总览（范围环比）"),
             (f"{prefix}/bg/<rng>/<limit>", self.api_bg, ["GET"], "后台归属排行"),
             (f"{prefix}/records_full/<days>/<limit>", self.api_records_full, ["GET"], "全口径明细"),
+            (f"{prefix}/records_full/<days>/<limit>/<shift>", self.api_records_full, ["GET"], "全口径明细（shift 前移天数，随范围联动）"),
         ]
         for route, handler, methods, desc in routes:
             self.context.register_web_api(route, handler, methods, desc)
@@ -544,17 +545,18 @@ class TokenMonitorPlugin(Star):
         """GET /bg/<rng>/<limit>：后台归属排行。"""
         try:
             self._maybe_pc_sync()
-            days, _shift = _norm_rng(rng)
-            return self._ok({"days": days,
-                             "bg": self.store.pc_bg_by_plugin(days, max(1, min(50, int(limit))))})
+            days, shift = _norm_rng(rng)
+            return self._ok({"days": days, "shift": shift,
+                             "bg": self.store.pc_bg_by_plugin(days, max(1, min(50, int(limit))), shift=shift)})
         except Exception as e:
             return self._err(str(e))
 
-    async def api_records_full(self, days: str = "1", limit: str = "100", **kwargs: Any) -> dict[str, Any]:
-        """GET /records_full/<days>/<limit>：全口径明细。"""
+    async def api_records_full(self, days: str = "1", limit: str = "100", shift: str = "0", **kwargs: Any) -> dict[str, Any]:
+        """GET /records_full/<days>/<limit>[/<shift>]：全口径明细。"""
         try:
             self._maybe_pc_sync()
-            return self._ok({"records": self.store.pc_records(max(1, min(30, int(days))), max(1, min(500, int(limit))))})
+            return self._ok({"records": self.store.pc_records(max(1, min(30, int(days))), max(1, min(500, int(limit))),
+                                                              shift=max(0, min(29, int(shift))))})
         except Exception as e:
             return self._err(str(e))
 
