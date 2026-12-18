@@ -145,6 +145,34 @@ def fmt_wan(n: int | float) -> str:
     return str(n)
 
 
+def _norm_rng(rng: str) -> tuple[int, int]:
+    """把范围键归一化为 (days, shift)。
+
+    支持：today(今日)/yesterday(昨日)/7d、30d（或纯数字 N=最近 N 天）。
+    """
+    r = str(rng).strip().lower()
+    if r == "today":
+        return 1, 0
+    if r == "yesterday":
+        return 1, 1
+    m = re.match(r"^(\d+)d$", r)
+    if m:
+        return max(1, min(90, int(m.group(1)))), 0
+    if r.isdigit():
+        return max(1, min(90, int(r))), 0
+    return 7, 0
+
+
+def _range_labels(rng: str, days: int, shift: int) -> tuple[str, str]:
+    """返回 (当前范围文案, 上一同等范围文案)。"""
+    r = str(rng).strip().lower()
+    if r == "today":
+        return "今日", "昨日"
+    if r == "yesterday":
+        return "昨日", "前日"
+    return f"近 {days} 天", f"前 {days} 天"
+
+
 def fmt_summary(title: str, s: dict[str, Any], top: list[dict[str, Any]] | None = None) -> str:
     lines = [f"📊 {title}"]
     if not s.get("requests"):
@@ -272,8 +300,9 @@ class TokenMonitorPlugin(Star):
         """注册面板数据接口（路由带插件名前缀；参数走路径，POST 用 URL 编码 JSON 载荷）。"""
         prefix = f"/{PLUGIN_NAME}"
         routes = [
-            (f"{prefix}/overview", self.api_overview, ["GET"], "总览（今日/昨日/近7天）"),
-            (f"{prefix}/trend/<days>", self.api_trend, ["GET"], "按天趋势"),
+            (f"{prefix}/overview", self.api_overview, ["GET"], "总览（今日/昨日/近7天，兼容）"),
+            (f"{prefix}/overview/<rng>", self.api_overview_rng, ["GET"], "总览（范围环比：today/yesterday/7d/30d）"),
+            (f"{prefix}/trend/<rng>", self.api_trend, ["GET"], "按天趋势（范围）"),
             (f"{prefix}/top/<days>/<limit>", self.api_top, ["GET"], "会话排行"),
             (f"{prefix}/records/<days>/<limit>", self.api_records, ["GET"], "明细记录"),
             (f"{prefix}/records/<days>/<limit>/<path:umo_filter>", self.api_records, ["GET"], "明细记录（按会话过滤）"),
@@ -284,8 +313,8 @@ class TokenMonitorPlugin(Star):
             (f"{prefix}/actions/cleanup", self.api_action_cleanup, ["POST"], "立即清理过期数据"),
             (f"{prefix}/actions/report", self.api_action_report, ["POST"], "立即推送日报"),
             (f"{prefix}/export/<days>", self.api_export, ["GET"], "导出近 N 天紧凑 JSON 摘要"),
-            (f"{prefix}/overview_full/<days>", self.api_overview_full, ["GET"], "全口径总览"),
-            (f"{prefix}/bg/<days>/<limit>", self.api_bg, ["GET"], "后台归属排行"),
+            (f"{prefix}/overview_full/<rng>", self.api_overview_full, ["GET"], "全口径总览（范围环比）"),
+            (f"{prefix}/bg/<rng>/<limit>", self.api_bg, ["GET"], "后台归属排行"),
             (f"{prefix}/records_full/<days>/<limit>", self.api_records_full, ["GET"], "全口径明细"),
         ]
         for route, handler, methods, desc in routes:
@@ -303,10 +332,21 @@ class TokenMonitorPlugin(Star):
         except Exception as e:
             return self._err(str(e))
 
-    async def api_trend(self, days: str = "7", **kwargs: Any) -> dict[str, Any]:
+    async def api_overview_rng(self, rng: str = "7d", **kwargs: Any) -> dict[str, Any]:
+        """GET /overview/<rng>：总览（当前窗口 + 上一同等范围，环比用）。"""
         try:
-            n = max(1, min(90, int(days)))
-            return self._ok({"days": n, "trend": self.store.daily_trend(n)})
+            days, shift = _norm_rng(rng)
+            label, plabel = _range_labels(rng, days, shift)
+            cur = self.store.summary(days=days, shift=shift)
+            prev = self.store.summary(days=days, shift=shift + days)
+            return self._ok({"range": rng, "label": label, "plabel": plabel, "cur": cur, "prev": prev})
+        except Exception as e:
+            return self._err(str(e))
+
+    async def api_trend(self, rng: str = "7d", **kwargs: Any) -> dict[str, Any]:
+        try:
+            days, shift = _norm_rng(rng)
+            return self._ok({"days": days, "shift": shift, "trend": self.store.daily_trend(days, shift=shift)})
         except Exception as e:
             return self._err(str(e))
 
@@ -477,21 +517,28 @@ class TokenMonitorPlugin(Star):
         self._last_pc_sync = now
         self._run_pc_sync("lazy")
 
-    async def api_overview_full(self, days: str = "7", **kwargs: Any) -> dict[str, Any]:
-        """GET /overview_full/<days>：全口径总览（对话/后台拆分 + 按天序列）。"""
+    async def api_overview_full(self, rng: str = "7d", **kwargs: Any) -> dict[str, Any]:
+        """GET /overview_full/<rng>：全口径总览（当前窗口 + 上一同等范围环比 + 按天序列）。"""
         try:
             self._maybe_pc_sync()
-            n = max(1, min(90, int(days)))
-            return self._ok({"days": n, "summary": self.store.pc_summary(days=n), "daily": self.store.pc_daily(days=n)})
+            days, shift, label = _norm_rng(rng)
+            return self._ok({
+                "range": rng, "label": label, "plabel": _prev_label(label),
+                "days_n": days, "shift": shift,
+                "summary": self.store.pc_summary(days=days, shift=shift),
+                "prev_summary": self.store.pc_summary(days=days, shift=shift + days),
+                "daily": self.store.pc_daily(days=days, shift=shift),
+            })
         except Exception as e:
             return self._err(str(e))
 
-    async def api_bg(self, days: str = "7", limit: str = "10", **kwargs: Any) -> dict[str, Any]:
-        """GET /bg/<days>/<limit>：后台归属排行。"""
+    async def api_bg(self, rng: str = "7d", limit: str = "10", **kwargs: Any) -> dict[str, Any]:
+        """GET /bg/<rng>/<limit>：后台归属排行。"""
         try:
             self._maybe_pc_sync()
-            return self._ok({"days": max(1, min(90, int(days))),
-                             "bg": self.store.pc_bg_by_plugin(max(1, min(90, int(days))), max(1, min(50, int(limit))))})
+            days, _shift = _norm_rng(rng)
+            return self._ok({"days": days,
+                             "bg": self.store.pc_bg_by_plugin(days, max(1, min(50, int(limit))))})
         except Exception as e:
             return self._err(str(e))
 

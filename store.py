@@ -129,18 +129,26 @@ class Store:
     # ==================== 查询 ====================
 
     @staticmethod
-    def _range(days: int | None = None, date: str | None = None, end_date: str | None = None) -> tuple[str, str]:
-        """返回 [start, end] 的 ts 字符串区间（闭区间用前缀匹配实现）。"""
+    def _range(days: int | None = None, date: str | None = None, end_date: str | None = None,
+               shift: int = 0) -> tuple[str, str]:
+        """返回 [start, end] 的 ts 字符串区间（闭区间用前缀匹配实现）。
+
+        shift=窗口整体前移天数（0=截至今天；1=截至昨天），用于"上一同等范围"环比。
+        """
         if date:
+            if shift:
+                d0 = datetime.strptime(date, "%Y-%m-%d") - timedelta(days=shift)
+                date = d0.strftime("%Y-%m-%d")
             return f"{date} 00:00:00", f"{date} 23:59:59"
-        end = datetime.now()
+        end = datetime.now() - timedelta(days=shift)
         start = end - timedelta(days=days - 1)
         s = start.strftime("%Y-%m-%d 00:00:00")
         e = (end_date or end.strftime("%Y-%m-%d")) + " 23:59:59"
         return s, e
 
-    def summary(self, days: int | None = None, date: str | None = None, umo_like: str | None = None) -> dict[str, Any]:
-        start, end = self._range(days, date)
+    def summary(self, days: int | None = None, date: str | None = None, umo_like: str | None = None,
+                shift: int = 0) -> dict[str, Any]:
+        start, end = self._range(days, date, shift=shift)
         sql = "SELECT COUNT(*) n, SUM(in_cached) c, SUM(in_other) o, SUM(out) ot FROM requests WHERE ts BETWEEN ? AND ?"
         args: list[Any] = [start, end]
         if umo_like:
@@ -169,8 +177,8 @@ class Store:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def daily_trend(self, days: int = 7) -> list[dict[str, Any]]:
-        start, end = self._range(days)
+    def daily_trend(self, days: int = 7, shift: int = 0) -> list[dict[str, Any]]:
+        start, end = self._range(days, shift=shift)
         rows = self._con.execute(
             """SELECT substr(ts,1,10) d, COUNT(*) n, SUM(in_cached) c, SUM(in_other) o, SUM(out) ot
                FROM requests WHERE ts BETWEEN ? AND ?
@@ -304,8 +312,8 @@ class Store:
                 (r["ts"], r["in_cached"] or 0, r["in_other"] or 0, r["out"] or 0))
         return idx
 
-    def pc_summary(self, days: int = 7, date: str | None = None) -> dict[str, dict]:
-        start, end = self._range(days, date)
+    def pc_summary(self, days: int = 7, date: str | None = None, shift: int = 0) -> dict[str, dict]:
+        start, end = self._range(days, date, shift=shift)
         res: dict[str, dict] = {}
         for scope in ("all", "chat", "background"):
             if scope == "all":
@@ -326,8 +334,8 @@ class Store:
         res["bg_share"] = (res["background"]["tok"] / all_tok) if all_tok else None
         return res
 
-    def pc_daily(self, days: int = 7) -> list[dict[str, Any]]:
-        start, end = self._range(days)
+    def pc_daily(self, days: int = 7, shift: int = 0) -> list[dict[str, Any]]:
+        start, end = self._range(days, shift=shift)
         byday: dict[str, dict[str, Any]] = {}
         for r in self._con.execute(
             """SELECT substr(ts_local,1,10) d, scope, COUNT(*) n,
@@ -344,8 +352,8 @@ class Store:
             d["err"] += r["err"]
         return sorted(byday.values(), key=lambda x: x["d"])
 
-    def pc_bg_by_plugin(self, days: int = 7, limit: int = 10) -> list[dict[str, Any]]:
-        start, end = self._range(days)
+    def pc_bg_by_plugin(self, days: int = 7, limit: int = 10, shift: int = 0) -> list[dict[str, Any]]:
+        start, end = self._range(days, shift=shift)
         rows = self._con.execute(
             """SELECT COALESCE(NULLIF(plugin_id,''),'(无归属)') p, COUNT(*) n,
                COALESCE(SUM(in_cached+in_other+out),0) tok
@@ -353,10 +361,10 @@ class Store:
                GROUP BY p ORDER BY tok DESC LIMIT ?""", (start, end, limit)).fetchall()
         return [dict(r) for r in rows]
 
-    def pc_records(self, days: int = 1, limit: int = 100) -> list[dict[str, Any]]:
-        start, end = self._range(days)
+    def pc_records(self, days: int = 1, limit: int = 100, shift: int = 0) -> list[dict[str, Any]]:
+        start, end = self._range(days, shift=shift)
         rows = self._con.execute(
-            """SELECT ts_local, umo, plugin_id, model, status, in_cached, in_other, out, duration
+            """SELECT ts_local, umo, plugin_id, model, status, scope, in_cached, in_other, out, duration
                FROM provider_calls WHERE ts_local BETWEEN ? AND ? ORDER BY core_id DESC LIMIT ?""",
             (start, end, limit)).fetchall()
         return [dict(r) for r in rows]

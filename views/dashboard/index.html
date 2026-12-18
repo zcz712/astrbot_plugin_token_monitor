@@ -71,25 +71,26 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
 <div id="tt"></div>
 <div class="toast" id="toast"></div>
 
+<div class="toolbar" style="margin-bottom:10px">
+  <span style="color:var(--muted)">📅 日期范围</span>
+  <button class="rg on" data-range="today">今日</button>
+  <button class="rg" data-range="yesterday">昨日</button>
+  <button class="rg" data-range="7d">7 天</button>
+  <button class="rg" data-range="30d">30 天</button>
+  <span style="flex:1"></span>
+  <button id="refresh">↻ 刷新</button>
+  <span id="updated" style="color:var(--muted);font-size:12px;align-self:center"></span>
+</div>
 <div class="nav">
   <button class="tab on" data-tab="overview">总览</button>
   <button class="tab" data-tab="fullscope">全口径</button>
   <button class="tab" data-tab="records">明细</button>
   <button class="tab" data-tab="events">事件</button>
   <button class="tab" data-tab="settings">设置</button>
-  <span style="flex:1"></span>
-  <button id="refresh">↻ 刷新</button>
-  <span id="updated" style="color:var(--muted);font-size:12px;align-self:center"></span>
 </div>
 
 <!-- ============ 总览 ============ -->
 <div id="tab-overview">
-  <div class="toolbar">
-    <span style="color:var(--muted)">趋势范围</span>
-    <button data-days="7" class="on">7 天</button>
-    <button data-days="14">14 天</button>
-    <button data-days="30">30 天</button>
-  </div>
   <div class="cards" id="cards"></div>
   <div class="panel">
     <h2>每日趋势（输入 = 缓存命中 + 直连；折线为缓存命中率）</h2>
@@ -116,20 +117,21 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
 <div id="tab-records" hidden>
   <div class="toolbar">
     <span style="color:var(--muted)">范围</span>
-    <select id="rec-days">
-      <option value="1" selected>今日</option><option value="3">3 天</option>
-      <option value="7">7 天</option><option value="30">30 天</option>
-    </select>
+    <span id="rec-range-label" style="color:var(--fg)">近 7 天</span>
     <span style="color:var(--muted)">条数</span>
     <select id="rec-limit">
-      <option value="20">20</option><option value="50" selected>50</option><option value="200">200</option>
+      <option value="20">20</option><option value="100" selected>100</option><option value="500">500</option>
     </select>
-    <input id="rec-umo" placeholder="按群号/会话过滤（可留空）" style="min-width:200px">
+    <input id="rec-umo" placeholder="按群号/会话过滤（可留空）" style="min-width:170px">
+    <select id="rec-model" style="min-width:150px"><option value="">全部模型</option></select>
+    <select id="rec-scope" style="min-width:110px">
+      <option value="">全部范围</option><option value="chat">对话</option><option value="background">后台</option>
+    </select>
     <button id="rec-apply" class="primary">应用</button>
   </div>
   <div class="panel">
     <div style="overflow-x:auto"><table id="rec"><thead>
-      <tr><th>时间</th><th>会话</th><th>模型</th><th style="text-align:right">缓存</th><th style="text-align:right">直连</th><th style="text-align:right">输出</th><th style="text-align:right">历史条数</th></tr>
+      <tr><th>时间</th><th>会话</th><th>模型</th><th>范围</th><th>状态</th><th>疑似类型</th><th style="text-align:right">缓存</th><th style="text-align:right">直连</th><th style="text-align:right">输出</th></tr>
     </thead><tbody></tbody></table></div>
   </div>
 </div>
@@ -137,6 +139,13 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
 <!-- ============ 全口径 ============ -->
 <div id="tab-fullscope" hidden>
   <div class="panel"><h2>🌐 全口径消耗 = 对话回复 + 插件后台</h2><div id="fs-cards" class="cards"></div></div>
+  <div class="panel"><h2>每日趋势（堆叠柱：对话 | 后台；折线为 error 次数）</h2>
+    <svg id="fs-trend" class="chart" viewBox="0 0 720 230" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--accent)"></span>对话回复</span>
+      <span><span class="dot" style="background:var(--accent2)"></span>插件后台</span>
+    </div>
+  </div>
   <div class="panel"><h2>后台归属排行（按 token）</h2><div style="overflow-x:auto"><table id="fs-bg"><thead><tr><th>插件</th><th style="text-align:right">调用</th><th style="text-align:right">token</th></tr></thead><tbody></tbody></table></div></div>
 </div>
 
@@ -144,11 +153,8 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
 <div id="tab-events" hidden>
   <div class="toolbar">
     <span style="color:var(--muted)">范围</span>
-    <select id="ev-days">
-      <option value="1">今日</option><option value="7" selected>7 天</option>
-      <option value="30">30 天</option>
-    </select>
-    <button id="ev-apply" class="primary">应用</button>
+    <span id="ev-range-label" style="color:var(--fg)">近 7 天</span>
+    <button id="ev-refresh" class="primary">刷新</button>
   </div>
   <div class="panel"><div id="events"><span style="color:var(--muted)">—</span></div></div>
 </div>
@@ -301,8 +307,16 @@ function toast(msg){
 function showErr(msg){ const e = $("#err"); e.style.display = "block"; e.textContent = String(msg || e.textContent); }
 function clearErr(){ $("#err").style.display = "none"; }
 
-// ==================== Tab ====================
+// ==================== Tab 与全局日期范围 ====================
 const loaded = { overview: false, records: false, events: false, settings: false, fullscope: false };
+const RANGES = {
+  today:     { days: 1,  shift: 0, label: "今日",   plabel: "昨日" },
+  yesterday: { days: 1,  shift: 1, label: "昨日",   plabel: "前日" },
+  "7d":      { days: 7,  shift: 0, label: "近 7 天", plabel: "前 7 天" },
+  "30d":     { days: 30, shift: 0, label: "近 30 天", plabel: "前 30 天" },
+};
+let curRange = "7d";
+function rangeCfg(){ return RANGES[curRange] || RANGES["7d"]; }
 function loadTab(name){
   if (name === "overview") return loadOverview();
   if (name === "fullscope") return loadFullScope();
@@ -310,7 +324,9 @@ function loadTab(name){
   if (name === "events") return loadEvents();
   if (name === "settings") return loadSettings();
 }
+let activeTab = "overview";
 function showTab(name){
+  activeTab = name;
   $$(".nav .tab").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   ["overview","fullscope","records","events","settings"].forEach(t => $("#tab-" + t).hidden = (t !== name));
   if (!loaded[name]) Promise.resolve(loadTab(name)).catch(showErr);
@@ -318,29 +334,31 @@ function showTab(name){
 $$(".nav .tab").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
 // ==================== 总览 ====================
-function deltaCard(k, today, yest, fmtFn){
-  const t = fmtFn ? fmtFn(today) : fmt(today);
+function deltaCard(k, cur, prev, fmtFn, plabel){
+  const t = fmtFn ? fmtFn(cur) : fmt(cur);
+  plabel = plabel || "上一期";
   let d = "";
-  if (yest != null && today != null && yest !== 0){
-    const p = ((today - yest) / Math.abs(yest)) * 100;
+  if (prev != null && cur != null && prev !== 0){
+    const p = ((cur - prev) / Math.abs(prev)) * 100;
     const cls = p >= 0 ? "up" : "down";
-    d = `<div class="d">昨日 ${fmtFn ? fmtFn(yest) : fmt(yest)} · <span class="${cls}">${p>=0?"▲":"▼"}${Math.abs(p).toFixed(0)}%</span></div>`;
-  } else if (yest != null){
-    d = `<div class="d">昨日 ${fmtFn ? fmtFn(yest) : fmt(yest)}</div>`;
+    d = `<div class="d">${plabel} ${fmtFn ? fmtFn(prev) : fmt(prev)} · <span class="${cls}">${p>=0?"▲":"▼"}${Math.abs(p).toFixed(0)}%</span></div>`;
+  } else if (prev != null){
+    d = `<div class="d">${plabel} ${fmtFn ? fmtFn(prev) : fmt(prev)}</div>`;
   }
   return `<div class="card"><div class="k">${k}</div><div class="v">${t}</div>${d}</div>`;
 }
 
 function renderOverview(o){
-  const t = o.today || {}, y = o.yesterday || {};
+  const pl = o.plabel || "上一期";
+  const c = o.cur || {}, p = o.prev || {};
   $("#cards").innerHTML =
-    deltaCard("请求（今日）", t.requests, y.requests) +
-    deltaCard("输入（今日）", t.in_total, y.in_total) +
-    deltaCard("缓存命中（今日）", t.in_cached, y.in_cached) +
-    deltaCard("直连输入（今日）", t.in_other, y.in_other) +
-    deltaCard("缓存命中率（今日）", t.hit_rate == null ? 0 : t.hit_rate*100, y.hit_rate == null ? null : y.hit_rate*100, v => pct(v/100)) +
-    deltaCard("输出（今日）", t.out, y.out) +
-    `<div class="card"><div class="k">近 7 天请求</div><div class="v">${(o.week&&o.week.requests)||0}</div><div class="d">平均每请求输入 ${fmt(o.week&&o.week.avg_in)}</div></div>`;
+    deltaCard(`请求（${o.label}）`, c.requests, p.requests, null, pl) +
+    deltaCard(`输入（${o.label}）`, c.in_total, p.in_total, null, pl) +
+    deltaCard(`缓存命中（${o.label}）`, c.in_cached, p.in_cached, null, pl) +
+    deltaCard(`直连输入（${o.label}）`, c.in_other, p.in_other, null, pl) +
+    deltaCard(`缓存命中率（${o.label}）`, c.hit_rate == null ? 0 : c.hit_rate*100, p.hit_rate == null ? null : p.hit_rate*100, v => pct(v/100), pl) +
+    deltaCard(`输出（${o.label}）`, c.out, p.out, null, pl) +
+    `<div class="card"><div class="k">${o.label}平均每请求输入</div><div class="v">${fmt(c.avg_in)}</div><div class="d">${pl} ${fmt(p.avg_in)}</div></div>`;
 }
 
 let trendRows = [];
@@ -413,9 +431,8 @@ function renderTop(rows){
   ).join("") || `<tr><td colspan="5" style="color:var(--muted)">暂无数据</td></tr>`;
   $$("#top tbody tr.click").forEach(tr => tr.addEventListener("click", () => {
     $("#rec-umo").value = tr.dataset.umo;
-    $("#rec-days").value = "7";  // 排行口径为近 7 天，明细同步用 7 天
     showTab("records");
-    Promise.resolve(loadRecords()).catch(showErr);
+    Promise.resolve(loadRecords()).catch(showErr);  // 明细跟随顶部日期范围
   }));
 }
 
@@ -429,34 +446,57 @@ function renderAttr(a){
 }
 
 async function loadOverview(){
-  const days = document.querySelector("button.on[data-days]").dataset.days;
+  const r = rangeCfg();
   const [ov, tr, top, at] = await Promise.all([
-    api("overview"), api("trend/" + days), api("top/" + days + "/10"), api("attribution/7"),
+    api("overview/" + curRange), api("trend/" + curRange), api("top/" + r.days + "/10"), api("attribution/7"),
   ]);
-  renderOverview(ov); renderTrend(days, tr.trend); renderTop(top.top); renderAttr(at.attribution);
+  renderOverview(ov, r); renderTrend(r.days, tr.trend); renderTop(top.top); renderAttr(at.attribution);
   loaded.overview = true;
 }
-$$("button[data-days]").forEach(b => b.addEventListener("click", () => {
-  $$("button[data-days]").forEach(x => x.classList.remove("on"));
+$$("button.rg").forEach(b => b.addEventListener("click", () => {
+  $$("button.rg").forEach(x => x.classList.remove("on"));
   b.classList.add("on");
-  loadOverview().catch(showErr);
+  curRange = b.dataset.range;
+  refreshLoaded().catch(showErr);
 }));
 
-// ==================== 明细 ====================
+// ==================== 明细（全口径 provider_calls，含状态/范围/疑似类型） ====================
+function guessCallType(r){
+  if (r.status === "error") return "失败";
+  if (r.scope === "chat") return "对话";
+  const tot = (r.in_cached || 0) + (r.in_other || 0);
+  if (tot <= 2000 && (r.out || 0) <= 400) return "caption/摘要(疑似)";
+  return "反思/分析(疑似)";
+}
+let lastFullRows = [];
 function renderRecords(rows){
-  $("#rec tbody").innerHTML = (rows && rows.length) ? rows.map(r =>
-    `<tr><td>${String(r.ts).slice(5,16)}</td><td title="${r.umo}">${shortUmo(r.umo)}</td><td>${r.model||"—"}</td>` +
-    `<td class="num">${fmt(r.in_cached)}</td><td class="num">${fmt(r.in_other)}</td><td class="num">${fmt(r.out)}</td><td class="num">${r.history_msgs ?? "—"}</td></tr>`
-  ).join("") : `<tr><td colspan="7" style="color:var(--muted)">暂无数据</td></tr>`;
+  $("#rec tbody").innerHTML = (rows && rows.length) ? rows.map(r => {
+    const st = r.status === "error"
+      ? `<span style="color:var(--red)">✗ error</span>`
+      : `<span style="color:var(--green)">✓</span>`;
+    const scopeTag = r.scope === "chat" ? "对话" : "后台";
+    return `<tr><td>${String(r.ts_local).slice(5,16)}</td><td title="${r.umo}">${shortUmo(r.umo)}</td><td>${r.model||"—"}</td>` +
+      `<td>${scopeTag}</td><td>${st}</td><td>${guessCallType(r)}</td>` +
+      `<td class="num">${fmt(r.in_cached)}</td><td class="num">${fmt(r.in_other)}</td><td class="num">${fmt(r.out)}</td></tr>`;
+  }).join("") : `<tr><td colspan="9" style="color:var(--muted)">暂无数据</td></tr>`;
 }
 async function loadRecords(){
-  const days = $("#rec-days").value, limit = $("#rec-limit").value, umo = $("#rec-umo").value.trim();
-  const path = "records/" + days + "/" + limit + (umo ? "/" + encodeURIComponent(umo) : "");
-  const d = await api(path);
-  renderRecords(d.records);
+  const r = rangeCfg();
+  const limit = Number($("#rec-limit").value) || 100;
+  const d = await api("records_full/" + r.days + "/" + limit);
+  lastFullRows = d.records || [];
+  applyRecordFilters();
   loaded.records = true;
 }
+function applyRecordFilters(){
+  const umo = $("#rec-umo").value.trim(), model = $("#rec-model").value;
+  let rows = lastFullRows;
+  if (umo) rows = rows.filter(x => (x.umo || "").includes(umo));
+  if (model) rows = rows.filter(x => (x.model || "") === model);
+  renderRecords(rows);
+}
 $("#rec-apply").addEventListener("click", () => loadRecords().catch(showErr));
+$("#rec-model").addEventListener("change", applyRecordFilters);
 
 // ==================== 事件 ====================
 function renderEvents(rows){
@@ -465,11 +505,11 @@ function renderEvents(rows){
     : `<span style="color:var(--muted)">范围内无事件</span>`;
 }
 async function loadEvents(){
-  const d = await api("events/" + $("#ev-days").value);
+  const d = await api("events/" + rangeCfg().days);
   renderEvents(d.events);
   loaded.events = true;
 }
-$("#ev-apply").addEventListener("click", () => loadEvents().catch(showErr));
+$("#ev-refresh").addEventListener("click", () => loadEvents().catch(showErr));
 
 // ==================== 设置 ====================
 function renderSettings(s){
@@ -555,12 +595,16 @@ $("#cleanup").addEventListener("click", async () => {
 });
 
 // ==================== 主刷新 ====================
-let curScope = "overview";
+let activeTab = "overview";
+function refreshLoaded(){
+  const jobs = [loadOverview()];
+  if (activeTab !== "overview" && loaded[activeTab]) jobs.push(loadTab(activeTab));
+  return Promise.all(jobs);
+}
 async function load(){
   clearErr();
   try{
-    await loadOverview();
-    if (loaded[curScope]) await loadTabData(curScope);
+    await refreshLoaded();
     $("#updated").textContent = "更新于 " + new Date().toLocaleTimeString();
   }catch(e){ showErr("加载失败：" + (e && e.message ? e.message : e)); }
 }
@@ -572,20 +616,69 @@ async function loadTabData(name){
   loaded[name] = true;
 }
 async function loadFullScope(){
-  const [ov, bgData] = await Promise.all([
-    api("overview_full/7"), api("bg/7/10")
+  const r = rangeCfg();
+  const [ovf, bgData] = await Promise.all([
+    api("overview_full/" + curRange), api("bg/" + curRange + "/10")
   ]);
-  const s = ov.summary;
-  const totalTok = s.all.tok;
-  const bgPct = s.bg_share != null ? Math.round(s.bg_share * 100) + "%" : "—";
+  renderFsCards(ovf, r); renderFsTrend(r.days, ovf.daily); renderFsBg(bgData.bg);
+  loaded.fullscope = true;
+}
+function renderFsCards(ovf, r){
+  const s = ovf.summary || {}, ps = ovf.prev_summary || {};
+  const pl = r.plabel || "上一期";
+  const a = s.all || {}, ap = ps.all || {};
+  const bg = s.background || {}, bgp = ps.background || {};
+  const ch = s.chat || {}, chp = ps.chat || {};
+  const share = a.tok ? Math.round(bg.tok / a.tok * 100) + "%" : "—";
+  const dsub = (cur, prev) => {
+    if (prev == null || prev === 0 || cur == null) return "";
+    const p = ((cur - prev) / Math.abs(prev)) * 100;
+    return ` · <span class="${p >= 0 ? "up" : "down"}">${p >= 0 ? "▲" : "▼"}${Math.abs(p).toFixed(0)}%</span>`;
+  };
   $("#fs-cards").innerHTML =
-    `<div class="card"><div class="k">全口径调用</div><div class="v">${fmt(s.all.n)}</div></div>` +
-    `<div class="card"><div class="k">全口径输入</div><div class="v">${fmt(totalTok)}</div><div class="d">缓存 ${fmt(s.all.in_cached)} + 直连 ${fmt(s.all.in_other)}</div></div>` +
-    `<div class="card"><div class="k">后台消耗</div><div class="v">${fmt(s.background.tok)}</div><div class="d">占比 ${bgPct}</div></div>` +
-    `<div class="card"><div class="k">对话回复消耗</div><div class="v">${fmt(s.chat.tok)}</div><div class="d">${s.chat.n} 次</div></div>` +
-    `<div class="card"><div class="k">error 调用</div><div class="v">${fmt(s.all.err)}</div></div>`;
-  $("#fs-bg tbody").innerHTML = (bgData.bg || []).map(r =>
-    `<tr><td>${r.p}</td><td class="num">${r.n}</td><td class="num">${fmt(r.tok)}</td></tr>`
+    `<div class="card"><div class="k">全口径调用（${r.label}）</div><div class="v">${fmt(a.n)}</div><div class="d">error ${a.err} 次${dsub(a.n, ap.n)}</div></div>` +
+    `<div class="card"><div class="k">全口径输入</div><div class="v">${fmt(a.c + a.o)}</div><div class="d">缓存 ${fmt(a.c)} + 直连 ${fmt(a.o)}${dsub(a.c + a.o, ap.c + ap.o)}</div></div>` +
+    `<div class="card"><div class="k">后台消耗</div><div class="v">${fmt(bg.tok)}</div><div class="d">占比 ${share}${dsub(bg.tok, bgp.tok)}</div></div>` +
+    `<div class="card"><div class="k">对话消耗</div><div class="v">${fmt(chat.tok)}</div><div class="d">${ch.n} 次${dsub(chat.tok, chp.tok)}</div></div>`;
+}
+function renderFsTrend(days, rows){
+  const svg = $("#fs-trend");
+  rows = rows || [];
+  if (!rows.length){ svg.innerHTML = `<text x="360" y="110" text-anchor="middle" fill="var(--muted)">暂无数据</text>`; return; }
+  const W = 720, H = 230, padL = 46, padR = 46, padT = 14, padB = 26;
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const maxTok = Math.max(1, ...rows.map(r => (r.chat_tok||0) + (r.bg_tok||0)));
+  const maxErr = Math.max(1, ...rows.map(r => r.err || 0));
+  const bw = Math.min(38, iw / rows.length * 0.62);
+  const step = iw / rows.length;
+  let s = "";
+  for (let i = 0; i <= 2; i++){
+    const v = maxTok * i / 2, y = padT + ih - ih * i / 2;
+    s += `<text x="${padL-6}" y="${y+4}" text-anchor="end" font-size="10" fill="var(--muted)">${fmt(v)}</text>`;
+    s += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="var(--line)" stroke-width="0.5"/>`;
+  }
+  const epts = [];
+  rows.forEach((r, i) => {
+    const ct = r.chat_tok || 0, bt = r.bg_tok || 0;
+    const hc = ih * ct / maxTok, hb = ih * bt / maxTok;
+    const x = padL + step * i + (step - bw) / 2;
+    const y0 = padT + ih;
+    s += `<rect x="${x}" y="${y0-hc}" width="${bw}" height="${Math.max(0,hc)}" fill="var(--accent)" rx="2"><title>${r.d} 对话 ${fmt(ct)}</title></rect>`;
+    s += `<rect x="${x}" y="${y0-hc-hb}" width="${bw}" height="${Math.max(0,hb)}" fill="var(--accent2)" rx="2"><title>${r.d} 后台 ${fmt(bt)}</title></rect>`;
+    s += `<text x="${x+bw/2}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${r.d.slice(5)}</text>`;
+    const er = r.err || 0;
+    epts.push([x + bw/2, padT + ih - ih * (er / maxErr)]);
+  });
+  if (epts.length > 1){
+    s += `<polyline points="${epts.map(p => p.join(",")).join(" ")}" fill="none" stroke="var(--red)" stroke-width="1.6"/>`;
+    epts.forEach(p => s += `<circle cx="${p[0]}" cy="${p[1]}" r="2.4" fill="var(--red)"/>`);
+  }
+  s += `<text x="${W-padR+4}" y="${padT+8}" font-size="10" fill="var(--red)">error ${maxErr}</text>`;
+  svg.innerHTML = s;
+}
+function renderFsBg(rows){
+  $("#fs-bg tbody").innerHTML = (rows || []).map(x =>
+    `<tr><td>${x.p}</td><td class="num">${x.n}</td><td class="num">${fmt(x.tok)}</td></tr>`
   ).join("") || `<tr><td colspan="3" style="color:var(--muted)">暂无后台调用</td></tr>`;
 }
 $("#refresh").addEventListener("click", load);
