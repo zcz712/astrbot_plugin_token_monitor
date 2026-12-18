@@ -390,6 +390,7 @@ class Store:
                 """SELECT id, created_at, provider_id, provider_model, umo, plugin_id, status,
                    token_input_cached, token_input_other, token_output, duration
                    FROM chat_request_stats WHERE id > ? ORDER BY id""", (cursor,)).fetchall()
+            self._backfill_plugin_id(core)
             if not rows:
                 return {"imported": 0, "chat": 0, "background": 0}
 
@@ -432,7 +433,7 @@ class Store:
                             scope = "chat"
                             break
                 ins.append((r["id"], ts_l, r["provider_id"] or "", r["provider_model"] or "",
-                            r["umo"] or "", "", status, ic, io, ot, r["duration"], scope))
+                            r["umo"] or "", r["plugin_id"] or "", status, ic, io, ot, r["duration"], scope))
             with self._lock:
                 self._con.executemany(
                     """INSERT OR IGNORE INTO provider_calls
@@ -444,3 +445,33 @@ class Store:
             return {"imported": len(ins), "chat": n_chat, "background": len(ins) - n_chat}
         finally:
             core.close()
+
+    def _backfill_plugin_id(self, core) -> int:
+        """回填历史镜像行的 plugin_id（幂等，随每次增量同步收敛）。
+
+        2026-12-18 修复：此前 INSERT 元组在 plugin_id 位置硬编码 ""，导致全部
+        provider_calls 行归属为空（后台排行只剩"(无归属)"）。本方法只处理仍为空的行，
+        按核心库主键分批查询后回填；核心库本身 plugin_id 为空的行（约数百条）保持为空，
+        收敛后每次同步只剩一次小规模主键 IN 查询。
+        """
+        empties = [r[0] for r in self._con.execute(
+            "SELECT core_id FROM provider_calls WHERE plugin_id=''")]
+        if not empties:
+            return 0
+        fixed = 0
+        step = 500
+        for i in range(0, len(empties), step):
+            chunk = empties[i : i + step]
+            ph = ",".join("?" * len(chunk))
+            rows = core.execute(
+                f"SELECT id, plugin_id FROM chat_request_stats"
+                f" WHERE id IN ({ph}) AND IFNULL(plugin_id,'') != ''", chunk).fetchall()
+            if not rows:
+                continue
+            with self._lock:
+                self._con.executemany(
+                    "UPDATE provider_calls SET plugin_id=? WHERE core_id=? AND plugin_id=''",
+                    [(r[1], r[0]) for r in rows])
+                self._con.commit()
+            fixed += len(rows)
+        return fixed
