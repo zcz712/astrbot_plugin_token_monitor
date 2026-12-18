@@ -305,10 +305,12 @@ class TokenMonitorPlugin(Star):
             (f"{prefix}/overview/<rng>", self.api_overview_rng, ["GET"], "总览（范围环比：today/yesterday/7d/30d）"),
             (f"{prefix}/trend/<rng>", self.api_trend, ["GET"], "按天趋势（范围）"),
             (f"{prefix}/top/<days>/<limit>", self.api_top, ["GET"], "会话排行"),
+            (f"{prefix}/top/<days>/<limit>/<shift>", self.api_top, ["GET"], "会话排行（shift 前移天数，随范围联动）"),
             (f"{prefix}/records/<days>/<limit>", self.api_records, ["GET"], "明细记录"),
             (f"{prefix}/records/<days>/<limit>/<path:umo_filter>", self.api_records, ["GET"], "明细记录（按会话过滤）"),
             (f"{prefix}/events/<days>", self.api_events, ["GET"], "事件流"),
             (f"{prefix}/attribution/<days>", self.api_attribution, ["GET"], "归因均值"),
+            (f"{prefix}/attribution/<days>/<shift>", self.api_attribution, ["GET"], "归因均值（shift 前移天数，随范围联动）"),
             (f"{prefix}/settings", self.api_settings, ["GET"], "查询设置与状态"),
             (f"{prefix}/settings/save/<path:payload>", self.api_settings_save, ["POST"], "保存设置（URL 编码 JSON）"),
             (f"{prefix}/actions/cleanup", self.api_action_cleanup, ["POST"], "立即清理过期数据"),
@@ -347,15 +349,19 @@ class TokenMonitorPlugin(Star):
     async def api_trend(self, rng: str = "7d", **kwargs: Any) -> dict[str, Any]:
         try:
             days, shift = _norm_rng(rng)
-            return self._ok({"days": days, "shift": shift, "trend": self.store.daily_trend(days, shift=shift)})
+            # 今日/昨日切小时粒度（面板柱状图 24~48 根）
+            hourly = days == 1
+            return self._ok({"days": days, "shift": shift, "hourly": hourly,
+                             "trend": self.store.daily_trend(days, shift=shift, hourly=hourly)})
         except Exception as e:
             return self._err(str(e))
 
-    async def api_top(self, days: str = "7", limit: str = "10", **kwargs: Any) -> dict[str, Any]:
+    async def api_top(self, days: str = "7", limit: str = "10", shift: str = "0", **kwargs: Any) -> dict[str, Any]:
         try:
             return self._ok({
                 "days": max(1, min(90, int(days))),
-                "top": self.store.top_umo(max(1, min(90, int(days))), limit=max(1, min(50, int(limit)))),
+                "top": self.store.top_umo(max(1, min(90, int(days))), limit=max(1, min(50, int(limit))),
+                                          shift=max(0, min(89, int(shift)))),
             })
         except Exception as e:
             return self._err(str(e))
@@ -526,10 +532,10 @@ class TokenMonitorPlugin(Star):
             label, plabel = _range_labels(rng, days, shift)
             return self._ok({
                 "range": rng, "label": label, "plabel": plabel,
-                "days_n": days, "shift": shift,
+                "days_n": days, "shift": shift, "hourly": days == 1,
                 "summary": self.store.pc_summary(days=days, shift=shift),
                 "prev_summary": self.store.pc_summary(days=days, shift=shift + days),
-                "daily": self.store.pc_daily(days=days, shift=shift),
+                "daily": self.store.pc_daily(days, shift=shift, hourly=days == 1),
             })
         except Exception as e:
             return self._err(str(e))
@@ -622,9 +628,10 @@ class TokenMonitorPlugin(Star):
         except Exception as e:
             return self._err(str(e))
 
-    async def api_attribution(self, days: str = "7", **kwargs: Any) -> dict[str, Any]:
+    async def api_attribution(self, days: str = "7", shift: str = "0", **kwargs: Any) -> dict[str, Any]:
         try:
-            return self._ok({"attribution": self.store.attribution_avg(max(1, min(90, int(days))))})
+            return self._ok({"attribution": self.store.attribution_avg(max(1, min(90, int(days))),
+                                                                       shift=max(0, min(89, int(shift))))})
         except Exception as e:
             return self._err(str(e))
 

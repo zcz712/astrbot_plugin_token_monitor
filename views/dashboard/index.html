@@ -82,7 +82,7 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
   <span id="updated" style="color:var(--muted);font-size:12px;align-self:center"></span>
 </div>
 <div class="nav">
-  <button class="tab on" data-tab="overview">总览</button>
+  <button class="tab on" data-tab="overview">对话</button>
   <button class="tab" data-tab="fullscope">全口径</button>
   <button class="tab" data-tab="records">明细</button>
   <button class="tab" data-tab="events">事件</button>
@@ -102,11 +102,11 @@ tr.click{cursor:pointer} tr.click:hover{background:var(--bg)}
     </div>
   </div>
   <div class="panel">
-    <h2>注入归因均值（近 7 天，每请求平均）</h2>
+    <h2 id="attr-title">注入归因均值（近 7 天，每请求平均）</h2>
     <div id="attr" style="color:var(--muted)">—</div>
   </div>
   <div class="panel">
-    <h2>会话排行（按输入 token，近 7 天 · 点击行查看明细）</h2>
+    <h2 id="top-title">会话排行（按输入 token，近 7 天 · 点击行查看明细）</h2>
     <div style="overflow-x:auto"><table id="top"><thead>
       <tr><th>#</th><th>会话</th><th style="text-align:right">输入</th><th style="text-align:right">输出</th><th style="text-align:right">请求</th></tr>
     </thead><tbody></tbody></table></div>
@@ -362,7 +362,18 @@ function renderOverview(o){
 }
 
 let trendRows = [];
-function renderTrend(days, rows){
+// 时段标签：天粒度 "2026-12-18"→"12-18"；小时粒度 "2026-12-18 14"→"14时"
+function tickLabel(d){
+  const s = String(d || "");
+  return s.length > 10 ? s.slice(11, 13) + "时" : s.slice(5);
+}
+function tickHeader(d){
+  const s = String(d || "");
+  return s.length > 10 ? s.slice(0, 10) + " " + s.slice(11, 13) + "时" : s;
+}
+// x 轴标签密度自适应：目标 ~8 个标签，防拥挤
+function tickEvery(n, hourly){ return hourly ? Math.max(1, Math.ceil(n / 8)) : 1; }
+function renderTrend(days, rows, hourly){
   const svg = $("#trend");
   trendRows = rows || [];
   rows = trendRows;
@@ -379,6 +390,7 @@ function renderTrend(days, rows){
     s += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="var(--line)" stroke-width="0.5"/>`;
   }
   const pts = [];
+  const labelEvery = tickEvery(rows.length, hourly);
   rows.forEach((r, i) => {
     const c = r.c || 0, o = r.o || 0;
     const hc = ih * c / maxIn, ho = ih * o / maxIn;
@@ -386,7 +398,7 @@ function renderTrend(days, rows){
     const y0 = padT + ih;
     s += `<rect x="${x}" y="${y0-hc}" width="${bw}" height="${Math.max(0,hc)}" fill="var(--accent)" rx="2"/>`;
     s += `<rect x="${x}" y="${y0-hc-ho}" width="${bw}" height="${Math.max(0,ho)}" fill="var(--accent2)" rx="2"/>`;
-    s += `<text x="${x+bw/2}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${r.d.slice(5)}</text>`;
+    if (i % labelEvery === 0) s += `<text x="${x+bw/2}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${tickLabel(r.d)}</text>`;
     const hit = (c + o) ? c / (c + o) : null;
     if (hit != null) pts.push([x + bw/2, padT + ih - ih * hit]);
   });
@@ -416,7 +428,7 @@ function showTrendTip(i, e){
   if (!r) return;
   const hit = (r.c + r.o) ? Math.round(r.c / (r.c + r.o) * 100) + "%" : "—";
   const tt = $("#tt");
-  tt.innerHTML = `<b>${r.d}</b><br>`
+  tt.innerHTML = `<b>${tickHeader(r.d)}</b><br>`
     + `请求 ${r.n || 0} 次<br>`
     + `输入 ${fmt((r.c||0)+(r.o||0))} = 缓存 ${fmt(r.c||0)}（${hit}）+ 直连 ${fmt(r.o||0)}<br>`
     + `输出 ${fmt(r.ot||0)}`;
@@ -453,15 +465,20 @@ function renderAttr(a){
 async function loadOverview(){
   const r = rangeCfg();
   const [ov, tr, top, at] = await Promise.all([
-    api("overview/" + curRange), api("trend/" + curRange), api("top/" + r.days + "/10"), api("attribution/7"),
+    api("overview/" + curRange), api("trend/" + curRange),
+    api("top/" + r.days + "/10/" + r.shift), api("attribution/" + r.days + "/" + r.shift),
   ]);
-  renderOverview(ov, r); renderTrend(r.days, tr.trend); renderTop(top.top); renderAttr(at.attribution);
+  $("#attr-title").textContent = `注入归因均值（${r.label}，每请求平均）`;
+  $("#top-title").textContent = `会话排行（按输入 token，${r.label} · 点击行查看明细）`;
+  renderOverview(ov, r); renderTrend(r.days, tr.trend, tr.hourly); renderTop(top.top); renderAttr(at.attribution);
   loaded.overview = true;
 }
 $$("button.rg").forEach(b => b.addEventListener("click", () => {
   $$("button.rg").forEach(x => x.classList.remove("on"));
   b.classList.add("on");
   curRange = b.dataset.range;
+  // 范围变化：非当前 Tab 置脏，下次进入按新范围重载（修复跨 Tab 范围不联动）
+  Object.keys(loaded).forEach(t => { if (t !== activeTab && t !== "settings") loaded[t] = false; });
   refreshLoaded().catch(showErr);
 }));
 
@@ -489,6 +506,7 @@ async function loadRecords(){
   const r = rangeCfg();
   const limit = Number($("#rec-limit").value) || 100;
   const d = await api("records_full/" + r.days + "/" + limit);
+  $("#rec-range-label").textContent = r.label;
   lastFullRows = d.records || [];
   const sel = $("#rec-model"), cur = sel.value;
   const models = [...new Set(lastFullRows.map(x => x.model || "").filter(Boolean))].sort();
@@ -515,6 +533,7 @@ function renderEvents(rows){
     : `<span style="color:var(--muted)">范围内无事件</span>`;
 }
 async function loadEvents(){
+  $("#ev-range-label").textContent = rangeCfg().label;
   const d = await api("events/" + rangeCfg().days);
   renderEvents(d.events);
   loaded.events = true;
@@ -630,7 +649,7 @@ async function loadFullScope(){
   const [ovf, bgData] = await Promise.all([
     api("overview_full/" + curRange), api("bg/" + curRange + "/10")
   ]);
-  renderFsCards(ovf, r); renderFsTrend(r.days, ovf.daily); renderFsBg(bgData.bg);
+  renderFsCards(ovf, r); renderFsTrend(r.days, ovf.daily, ovf.hourly); renderFsBg(bgData.bg);
   loaded.fullscope = true;
 }
 function renderFsCards(ovf, r){
@@ -653,7 +672,7 @@ function renderFsCards(ovf, r){
     `<div class="card"><div class="k">对话消耗</div><div class="v">${fmt(ch.tok)}</div><div class="d">${ch.n} 次${dsub(ch.tok, chp.tok)}</div></div>`;
 }
 let fsTrendRows = [];
-function renderFsTrend(days, rows){
+function renderFsTrend(days, rows, hourly){
   const svg = $("#fs-trend");
   fsTrendRows = rows || [];
   rows = fsTrendRows;
@@ -671,6 +690,7 @@ function renderFsTrend(days, rows){
     s += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="var(--line)" stroke-width="0.5"/>`;
   }
   const epts = [];
+  const fLabelEvery = tickEvery(rows.length, hourly);
   rows.forEach((r, i) => {
     const ct = r.chat_tok || 0, bt = r.bg_tok || 0;
     const hc = ih * ct / maxTok, hb = ih * bt / maxTok;
@@ -678,7 +698,7 @@ function renderFsTrend(days, rows){
     const y0 = padT + ih;
     s += `<rect x="${x}" y="${y0-hc}" width="${bw}" height="${Math.max(0,hc)}" fill="var(--accent)" rx="2"/>`;
     s += `<rect x="${x}" y="${y0-hc-hb}" width="${bw}" height="${Math.max(0,hb)}" fill="var(--accent2)" rx="2"/>`;
-    s += `<text x="${x+bw/2}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${r.d.slice(5)}</text>`;
+    if (i % fLabelEvery === 0) s += `<text x="${x+bw/2}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${tickLabel(r.d)}</text>`;
     const er = r.err || 0;
     epts.push([x + bw/2, padT + ih - ih * (er / maxErr)]);
   });
@@ -698,7 +718,7 @@ function showFsTip(i, e){
   const r = fsTrendRows[i];
   if (!r) return;
   const tt = $("#tt");
-  tt.innerHTML = `<b>${r.d}</b><br>`
+  tt.innerHTML = `<b>${tickHeader(r.d)}</b><br>`
     + `对话 ${fmt(r.chat_tok||0)}（${r.chat_n||0} 次）<br>`
     + `后台 ${fmt(r.bg_tok||0)}（${r.bg_n||0} 次）<br>`
     + `error ${r.err||0} 次`;

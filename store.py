@@ -167,8 +167,9 @@ class Store:
             "avg_in": (total_in / n) if n else 0,
         }
 
-    def top_umo(self, days: int | None = None, date: str | None = None, limit: int = 5) -> list[dict[str, Any]]:
-        start, end = self._range(days, date)
+    def top_umo(self, days: int | None = None, date: str | None = None, limit: int = 5,
+                shift: int = 0) -> list[dict[str, Any]]:
+        start, end = self._range(days, date, shift=shift)
         rows = self._con.execute(
             """SELECT umo, COUNT(*) n, SUM(in_cached+in_other) tin, SUM(out) tout
                FROM requests WHERE ts BETWEEN ? AND ?
@@ -177,10 +178,12 @@ class Store:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def daily_trend(self, days: int = 7, shift: int = 0) -> list[dict[str, Any]]:
+    def daily_trend(self, days: int = 7, shift: int = 0, hourly: bool = False) -> list[dict[str, Any]]:
+        """按时段趋势；days=1 时可 hourly=True 切小时粒度（d 形如 "2026-12-18 14"）。"""
         start, end = self._range(days, shift=shift)
+        key = "substr(ts,1,13)" if hourly else "substr(ts,1,10)"
         rows = self._con.execute(
-            """SELECT substr(ts,1,10) d, COUNT(*) n, SUM(in_cached) c, SUM(in_other) o, SUM(out) ot
+            f"""SELECT {key} d, COUNT(*) n, SUM(in_cached) c, SUM(in_other) o, SUM(out) ot
                FROM requests WHERE ts BETWEEN ? AND ?
                GROUP BY d ORDER BY d""",
             (start, end),
@@ -238,8 +241,8 @@ class Store:
             pass
         return {"requests": n_req, "events": n_ev, "db_bytes": size}
 
-    def attribution_avg(self, days: int = 7) -> dict[str, float] | None:
-        start, end = self._range(days)
+    def attribution_avg(self, days: int = 7, shift: int = 0) -> dict[str, float] | None:
+        start, end = self._range(days, shift=shift)
         rows = self._con.execute(
             "SELECT attribution FROM requests WHERE ts BETWEEN ? AND ? AND attribution IS NOT NULL",
             (start, end),
@@ -334,11 +337,13 @@ class Store:
         res["bg_share"] = (res["background"]["tok"] / all_tok) if all_tok else None
         return res
 
-    def pc_daily(self, days: int = 7, shift: int = 0) -> list[dict[str, Any]]:
+    def pc_daily(self, days: int = 7, shift: int = 0, hourly: bool = False) -> list[dict[str, Any]]:
+        """全口径按时段趋势；days=1 时可 hourly=True 切小时粒度（d 形如 "2026-12-18 14"）。"""
         start, end = self._range(days, shift=shift)
+        key = "substr(ts_local,1,13)" if hourly else "substr(ts_local,1,10)"
         byday: dict[str, dict[str, Any]] = {}
         for r in self._con.execute(
-            """SELECT substr(ts_local,1,10) d, scope, COUNT(*) n,
+            f"""SELECT {key} d, scope, COUNT(*) n,
                COALESCE(SUM(in_cached),0) c, COALESCE(SUM(in_other),0) o, COALESCE(SUM(out),0) ot,
                COALESCE(SUM(CASE WHEN status='error' THEN 1 ELSE 0 END),0) err
                FROM provider_calls WHERE ts_local BETWEEN ? AND ? GROUP BY d, scope ORDER BY d""",
