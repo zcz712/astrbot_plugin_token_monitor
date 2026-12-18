@@ -224,7 +224,8 @@ class TokenMonitorPlugin(Star):
         try:
             path = self._data_dir() / "config.json"
             if path.exists():
-                with open(path, encoding="utf-8") as f:
+                # utf-8-sig：兼容带/不带 BOM 的文件（手工编辑工具常写入 BOM）
+                with open(path, encoding="utf-8-sig") as f:
                     user = json.load(f)
                 if isinstance(user, dict):
                     self.cfg.update({k: v for k, v in user.items() if k in CONFIG_DEFAULTS})

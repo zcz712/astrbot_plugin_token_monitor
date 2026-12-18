@@ -251,7 +251,11 @@ class Scheduler:
         return False
 
     async def check_context_size(self, event: Any, umo: str, history_tokens: int) -> None:
-        """上下文规模告警（tail 钩子调用）：超阈值记录事件并按冷却提醒。"""
+        """上下文规模告警（tail 钩子调用）：超阈值记录事件，并按冷却推送日报目标群（标注引发会话）。
+
+        2026-12-18 依用户要求改道：告警不再发进触发会话本身（活跃群刷屏，曾被手动关闭），
+        改为推送到 daily_report_targets（日报推送群），文本标注是哪个会话引发。
+        """
         p = self.p
         if not p.cfg.get("ctx_alert_enabled", True) or not p.store:
             return
@@ -267,9 +271,16 @@ class Scheduler:
         except Exception:
             pass
         if first:
-            try:
-                from astrbot.api.event import MessageChain
-
-                await event.send(MessageChain().message(f"⚠️ 上下文规模告警：{detail}"))
-            except Exception:
-                pass
+            parts = (umo or "").split(":")
+            if len(parts) == 3:
+                kind = "群" if "Group" in parts[1] else ("好友" if "Friend" in parts[1] else parts[1])
+                short = f"{kind} {parts[2]}"
+            else:
+                short = umo or "__global__"
+            text = f"⚠️ 上下文规模告警：{short} 的会话历史约 {history_tokens:,} token，超阈值 {threshold:,}（token_monitor）"
+            targets = [str(t).strip() for t in (p.cfg.get("daily_report_targets") or []) if str(t).strip()]
+            if not targets:
+                logger.warning(f"[token_monitor] 上下文告警未推送：daily_report_targets 为空。{short} {detail}")
+                return
+            for t in targets:
+                await self.push_to_session(t, text)
