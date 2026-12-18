@@ -595,7 +595,7 @@ $("#cleanup").addEventListener("click", async () => {
 });
 
 // ==================== 主刷新 ====================
-let activeTab = "overview";
+
 function refreshLoaded(){
   const jobs = [loadOverview()];
   if (activeTab !== "overview" && loaded[activeTab]) jobs.push(loadTab(activeTab));
