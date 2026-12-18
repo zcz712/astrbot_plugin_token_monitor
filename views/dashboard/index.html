@@ -639,7 +639,7 @@ function renderFsCards(ovf, r){
     `<div class="card"><div class="k">全口径调用（${r.label}）</div><div class="v">${fmt(a.n)}</div><div class="d">error ${a.err} 次${dsub(a.n, ap.n)}</div></div>` +
     `<div class="card"><div class="k">全口径输入</div><div class="v">${fmt(a.c + a.o)}</div><div class="d">缓存 ${fmt(a.c)} + 直连 ${fmt(a.o)}${dsub(a.c + a.o, ap.c + ap.o)}</div></div>` +
     `<div class="card"><div class="k">后台消耗</div><div class="v">${fmt(bg.tok)}</div><div class="d">占比 ${share}${dsub(bg.tok, bgp.tok)}</div></div>` +
-    `<div class="card"><div class="k">对话消耗</div><div class="v">${fmt(chat.tok)}</div><div class="d">${ch.n} 次${dsub(chat.tok, chp.tok)}</div></div>`;
+    `<div class="card"><div class="k">对话消耗</div><div class="v">${fmt(ch.tok)}</div><div class="d">${ch.n} 次${dsub(ch.tok, chp.tok)}</div></div>`;
 }
 function renderFsTrend(days, rows){
   const svg = $("#fs-trend");
